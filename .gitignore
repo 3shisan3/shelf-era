@@ -1,0 +1,13 @@
+# Godot 编辑器缓存
+.godot/
+
+# 构建中间产物
+/build/
+/artifacts/
+
+# 临时文件与系统文件
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 注意：docs/ 是 Web 导出产物，必须提交；*.import 也必须提交，两者都不要忽略。

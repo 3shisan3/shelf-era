@@ -1,0 +1,19 @@
+{
+  "id": "shelf-era",
+  "name": "货架纪元",
+  "lane": "C",
+  "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
+  "size": "XL",
+  "phase": "M0",
+  "milestone": "立项骨架已建，Pages 200",
+  "repo": "3shisan3/shelf-era",
+  "url": "https://3shisan3.github.io/shelf-era/",
+  "artifact": "docs/index.html",
+  "deploy_status": "none",
+  "next_step": "按 PLAN.md 完成 M0 的第 1 条交付物",
+  "blocked": false,
+  "blocked_reason": "",
+  "shifts": 0,
+  "started_at": "2026-12-08T08:42:06+08:00",
+  "updated_at": "2026-12-08T08:42:06+08:00"
+}
