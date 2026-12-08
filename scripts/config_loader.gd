@@ -1,0 +1,332 @@
+class_name ConfigLoader
+extends RefCounted
+
+const DEFAULT_CONFIG_PATH := "res://data/config.json"
+
+
+static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_path: String = "") -> Dictionary:
+	var warnings: Array[String] = []
+	var used_fallback := false
+	var defaults := build_default_config()
+
+	var root_res := _read_json_dict(config_path)
+	var root_cfg: Dictionary = {}
+	if bool(root_res["ok"]):
+		root_cfg = root_res["data"]
+	else:
+		used_fallback = true
+		warnings.append("Main config fallback (%s): %s" % [config_path, str(root_res["error"])])
+		root_cfg = defaults.duplicate(true)
+
+	var files_cfg: Dictionary = root_cfg.get("files", {}) if typeof(root_cfg.get("files")) == TYPE_DICTIONARY else {}
+
+	# 1. Economy
+	var econ_raw: Dictionary = root_cfg.get("economy", {}) if typeof(root_cfg.get("economy")) == TYPE_DICTIONARY else {}
+	var econ_def: Dictionary = defaults["economy"]
+	var econ := {
+		"starting_gold": _valid_int(econ_raw, "starting_gold", int(econ_def["starting_gold"]), 0, 1000000, warnings),
+		"max_timeouts": _valid_int(econ_raw, "max_timeouts", int(econ_def["max_timeouts"]), 1, 100, warnings),
+		"timeout_penalty": _valid_int(econ_raw, "timeout_penalty", int(econ_def["timeout_penalty"]), 0, 10000, warnings),
+		"shelf_bonus": _valid_int(econ_raw, "shelf_bonus", int(econ_def["shelf_bonus"]), 0, 10000, warnings),
+		"pick_station_bonus": _valid_int(econ_raw, "pick_station_bonus", int(econ_def["pick_station_bonus"]), 0, 10000, warnings),
+		"demolish_refund_ratio": _valid_float(econ_raw, "demolish_refund_ratio", float(econ_def["demolish_refund_ratio"]), 0.0, 1.0, warnings),
+	}
+
+	# 2. Buildings (external file or inline)
+	var bld_raw: Dictionary = {}
+	if files_cfg.has("buildings"):
+		var b_path := str(files_cfg["buildings"])
+		var b_res := _read_json_dict(b_path)
+		if bool(b_res["ok"]) and typeof(b_res["data"].get("buildings")) == TYPE_DICTIONARY:
+			bld_raw = b_res["data"]["buildings"]
+		else:
+			used_fallback = true
+			warnings.append("Buildings fallback (%s): %s" % [b_path, str(b_res["error"])])
+	elif typeof(root_cfg.get("buildings")) == TYPE_DICTIONARY:
+		bld_raw = root_cfg["buildings"]
+	else:
+		used_fallback = true
+		warnings.append("Buildings section missing; using defaults.")
+	var buildings := _validate_buildings(bld_raw, defaults["buildings"], warnings)
+
+	# 3. AGV config (external file or inline)
+	var agv_raw: Dictionary = {}
+	if files_cfg.has("agvs"):
+		var a_path := str(files_cfg["agvs"])
+		var a_res := _read_json_dict(a_path)
+		if bool(a_res["ok"]) and typeof(a_res["data"].get("agv")) == TYPE_DICTIONARY:
+			agv_raw = a_res["data"]["agv"]
+		else:
+			used_fallback = true
+			warnings.append("AGVs fallback (%s): %s" % [a_path, str(a_res["error"])])
+	elif typeof(root_cfg.get("agv")) == TYPE_DICTIONARY:
+		agv_raw = root_cfg["agv"]
+	else:
+		used_fallback = true
+		warnings.append("AGV section missing; using defaults.")
+	var agv := _validate_agv(agv_raw, defaults["agv"], warnings)
+
+	# 4. Orders config (external file or inline)
+	var ord_raw: Dictionary = {}
+	if files_cfg.has("orders"):
+		var o_path := str(files_cfg["orders"])
+		var o_res := _read_json_dict(o_path)
+		if bool(o_res["ok"]) and typeof(o_res["data"].get("orders")) == TYPE_DICTIONARY:
+			ord_raw = o_res["data"]["orders"]
+		else:
+			used_fallback = true
+			warnings.append("Orders fallback (%s): %s" % [o_path, str(o_res["error"])])
+	elif typeof(root_cfg.get("orders")) == TYPE_DICTIONARY:
+		ord_raw = root_cfg["orders"]
+	else:
+		used_fallback = true
+		warnings.append("Orders section missing; using defaults.")
+	var orders := _validate_orders(ord_raw, defaults["orders"], warnings)
+
+	# 5. Map layout + grid (external map file or inline)
+	var map_raw: Dictionary = {}
+	var map_path := map_override_path if map_override_path != "" else str(files_cfg.get("default_map", ""))
+	if map_path != "":
+		var m_res := _read_json_dict(map_path)
+		if bool(m_res["ok"]):
+			map_raw = m_res["data"]
+		else:
+			used_fallback = true
+			warnings.append("Map fallback (%s): %s" % [map_path, str(m_res["error"])])
+	elif typeof(root_cfg.get("grid")) == TYPE_DICTIONARY and typeof(root_cfg.get("initial_layout")) == TYPE_DICTIONARY:
+		map_raw = {
+			"id": "inline",
+			"name": "Inline Warehouse",
+			"grid": root_cfg["grid"],
+			"initial_layout": root_cfg["initial_layout"],
+		}
+	else:
+		used_fallback = true
+		warnings.append("Map layout missing; using default map.")
+
+	var validated_map := _validate_map(map_raw, defaults, warnings)
+
+	var merged := {
+		"version": str(root_cfg.get("version", "0.2.0")),
+		"map_id": str(validated_map["id"]),
+		"map_name": str(validated_map["name"]),
+		"grid": validated_map["grid"],
+		"economy": econ,
+		"buildings": buildings,
+		"agv": agv,
+		"orders": orders,
+		"initial_layout": validated_map["initial_layout"],
+	}
+
+	return {
+		"config": merged,
+		"warnings": warnings,
+		"used_fallback": used_fallback or warnings.size() > 0,
+	}
+
+
+static func _read_json_dict(path: String) -> Dictionary:
+	if path == "" or not FileAccess.file_exists(path):
+		return {"ok": false, "data": {}, "error": "file not found"}
+	var raw := FileAccess.get_file_as_string(path)
+	if raw.strip_edges() == "":
+		return {"ok": false, "data": {}, "error": "empty file"}
+	var parsed: Variant = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {"ok": false, "data": {}, "error": "invalid JSON object"}
+	return {"ok": true, "data": parsed, "error": ""}
+
+
+static func _valid_int(d: Dictionary, key: String, fallback: int, min_v: int, max_v: int, warnings: Array[String]) -> int:
+	if not d.has(key):
+		return fallback
+	var v: Variant = d[key]
+	if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
+		warnings.append("Field '%s' invalid type; fallback=%d" % [key, fallback])
+		return fallback
+	var iv := int(v)
+	if iv < min_v or iv > max_v:
+		warnings.append("Field '%s' out of range (%d); clamped to [%d,%d]" % [key, iv, min_v, max_v])
+		return clampi(iv, min_v, max_v)
+	return iv
+
+
+static func _valid_float(d: Dictionary, key: String, fallback: float, min_v: float, max_v: float, warnings: Array[String]) -> float:
+	if not d.has(key):
+		return fallback
+	var v: Variant = d[key]
+	if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
+		warnings.append("Field '%s' invalid type; fallback=%.2f" % [key, fallback])
+		return fallback
+	var fv := float(v)
+	if fv < min_v or fv > max_v:
+		warnings.append("Field '%s' out of range (%.2f); clamped to [%.2f,%.2f]" % [key, fv, min_v, max_v])
+		return clampf(fv, min_v, max_v)
+	return fv
+
+
+static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Array[String]) -> Dictionary:
+	var out := {}
+	for bkey in defs.keys():
+		var def_b: Dictionary = defs[bkey]
+		var src_b: Dictionary = raw.get(bkey, {}) if typeof(raw.get(bkey)) == TYPE_DICTIONARY else {}
+		if src_b.is_empty():
+			warnings.append("Building '%s' missing; using default." % str(bkey))
+		out[bkey] = {
+			"tile_id": int(src_b.get("tile_id", def_b["tile_id"])),
+			"name": str(src_b.get("name", def_b["name"])),
+			"cost": _valid_int(src_b, "cost", int(def_b["cost"]), 0, 100000, warnings),
+			"walkable": bool(src_b.get("walkable", def_b["walkable"])),
+			"demolishable": bool(src_b.get("demolishable", def_b["demolishable"])),
+			"capacity": _valid_int(src_b, "capacity", int(def_b["capacity"]), 0, 64, warnings),
+			"color": str(src_b.get("color", def_b.get("color", "#334e68"))),
+		}
+	return out
+
+
+static func _validate_agv(raw: Dictionary, def_a: Dictionary, warnings: Array[String]) -> Dictionary:
+	return {
+		"id": str(raw.get("id", "standard")),
+		"name": str(raw.get("name", "Standard AGV Carrier")),
+		"cost": _valid_int(raw, "cost", int(def_a["cost"]), 1, 100000, warnings),
+		"speed_cells_per_sec": _valid_float(raw, "speed_cells_per_sec", float(def_a["speed_cells_per_sec"]), 0.5, 30.0, warnings),
+		"pickup_duration": _valid_float(raw, "pickup_duration", float(def_a["pickup_duration"]), 0.05, 10.0, warnings),
+		"dropoff_duration": _valid_float(raw, "dropoff_duration", float(def_a["dropoff_duration"]), 0.05, 10.0, warnings),
+		"max_count": _valid_int(raw, "max_count", int(def_a["max_count"]), 1, 256, warnings),
+	}
+
+
+static func _validate_orders(raw: Dictionary, def_o: Dictionary, warnings: Array[String]) -> Dictionary:
+	var skus_out: Array = []
+	var skus_raw: Variant = raw.get("skus", [])
+	if typeof(skus_raw) == TYPE_ARRAY:
+		for item in skus_raw:
+			if typeof(item) == TYPE_DICTIONARY and str(item.get("id", "")) != "":
+				skus_out.append({
+					"id": str(item["id"]),
+					"label": str(item.get("label", str(item["id"]).to_upper())),
+					"color": str(item.get("color", "#38bdf8")),
+				})
+	if skus_out.is_empty():
+		warnings.append("Orders SKUs empty or invalid; using default SKUs.")
+		skus_out = def_o["skus"].duplicate(true)
+
+	return {
+		"spawn_interval": _valid_float(raw, "spawn_interval", float(def_o["spawn_interval"]), 0.5, 120.0, warnings),
+		"max_active": _valid_int(raw, "max_active", int(def_o["max_active"]), 1, 50, warnings),
+		"initial_count": _valid_int(raw, "initial_count", int(def_o["initial_count"]), 0, 20, warnings),
+		"base_reward": _valid_int(raw, "base_reward", int(def_o["base_reward"]), 1, 10000, warnings),
+		"reward_variance": _valid_int(raw, "reward_variance", int(def_o["reward_variance"]), 0, 10000, warnings),
+		"base_deadline": _valid_float(raw, "base_deadline", float(def_o["base_deadline"]), 5.0, 600.0, warnings),
+		"deadline_variance": _valid_float(raw, "deadline_variance", float(def_o["deadline_variance"]), 0.0, 300.0, warnings),
+		"skus": skus_out,
+	}
+
+
+static func _validate_point_list(raw_list: Variant, w: int, h: int, label: String, warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_list) != TYPE_ARRAY:
+		return out
+	for pt in raw_list:
+		if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
+			var x := int(pt[0])
+			var y := int(pt[1])
+			if x >= 0 and x < w and y >= 0 and y < h:
+				out.append([x, y])
+			else:
+				warnings.append("Map '%s' point [%d,%d] out of bounds (%dx%d); skipped." % [label, x, y, w, h])
+	return out
+
+
+static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array[String]) -> Dictionary:
+	var g_def: Dictionary = defaults["grid"]
+	var g_raw: Dictionary = raw.get("grid", {}) if typeof(raw.get("grid")) == TYPE_DICTIONARY else {}
+	var w := _valid_int(g_raw, "width", int(g_def["width"]), 6, 80, warnings)
+	var h := _valid_int(g_raw, "height", int(g_def["height"]), 6, 80, warnings)
+	var cs := _valid_float(g_raw, "cell_size", float(g_def["cell_size"]), 24.0, 128.0, warnings)
+
+	var l_def: Dictionary = defaults["initial_layout"]
+	var l_raw: Dictionary = raw.get("initial_layout", {}) if typeof(raw.get("initial_layout")) == TYPE_DICTIONARY else {}
+	var inbounds := _validate_point_list(l_raw.get("inbound", []), w, h, "inbound", warnings)
+	var outbounds := _validate_point_list(l_raw.get("outbound", []), w, h, "outbound", warnings)
+	if inbounds.is_empty():
+		warnings.append("Map missing valid inbound docks; using defaults.")
+		inbounds = [[0, clampi(h / 3, 0, h - 1)]]
+	if outbounds.is_empty():
+		warnings.append("Map missing valid outbound docks; using defaults.")
+		outbounds = [[w - 1, clampi(h / 3, 0, h - 1)]]
+
+	var shelves := _validate_point_list(l_raw.get("shelves", l_def["shelves"]), w, h, "shelves", warnings)
+	var picks := _validate_point_list(l_raw.get("pick_stations", l_def["pick_stations"]), w, h, "pick_stations", warnings)
+	var chargers := _validate_point_list(l_raw.get("chargers", l_def["chargers"]), w, h, "chargers", warnings)
+	var agvs := _validate_point_list(l_raw.get("starter_agvs", []), w, h, "starter_agvs", warnings)
+	if agvs.is_empty():
+		warnings.append("Map missing valid starter_agvs; spawning 1 near inbound.")
+		agvs = [[clampi(1, 0, w - 1), int(inbounds[0][1])]]
+
+	return {
+		"id": str(raw.get("id", "starter_warehouse")),
+		"name": str(raw.get("name", "Starter Fulfillment Hub")),
+		"grid": {"width": w, "height": h, "cell_size": cs},
+		"initial_layout": {
+			"inbound": inbounds,
+			"outbound": outbounds,
+			"shelves": shelves,
+			"pick_stations": picks,
+			"chargers": chargers,
+			"starter_agvs": agvs,
+		},
+	}
+
+
+static func build_default_config() -> Dictionary:
+	return {
+		"version": "0.2.0",
+		"grid": {"width": 20, "height": 12, "cell_size": 52},
+		"economy": {
+			"starting_gold": 320,
+			"max_timeouts": 5,
+			"timeout_penalty": 25,
+			"shelf_bonus": 12,
+			"pick_station_bonus": 8,
+			"demolish_refund_ratio": 0.5,
+		},
+		"orders": {
+			"spawn_interval": 4.2,
+			"max_active": 6,
+			"initial_count": 3,
+			"base_reward": 35,
+			"reward_variance": 15,
+			"base_deadline": 26.0,
+			"deadline_variance": 8.0,
+			"skus": [
+				{"id": "elec", "label": "ELEC", "color": "#38bdf8"},
+				{"id": "pack", "label": "PACK", "color": "#f59e0b"},
+				{"id": "part", "label": "PART", "color": "#34d399"},
+			],
+		},
+		"buildings": {
+			"shelf": {"tile_id": 1, "name": "Storage Shelf", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},
+			"pick_station": {"tile_id": 2, "name": "Pick Station", "cost": 80, "walkable": true, "demolishable": true, "capacity": 0, "color": "#7c3aed"},
+			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 0, "color": "#059669"},
+			"inbound": {"tile_id": 4, "name": "Inbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 0, "color": "#0284c7"},
+			"outbound": {"tile_id": 5, "name": "Outbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 0, "color": "#d97706"},
+		},
+		"agv": {
+			"id": "standard",
+			"name": "Standard AGV Carrier",
+			"cost": 100,
+			"speed_cells_per_sec": 3.4,
+			"pickup_duration": 0.45,
+			"dropoff_duration": 0.35,
+			"max_count": 24,
+		},
+		"initial_layout": {
+			"inbound": [[0, 3], [0, 8]],
+			"outbound": [[19, 3], [19, 8]],
+			"shelves": [[6, 5], [7, 5]],
+			"pick_stations": [[10, 5]],
+			"chargers": [[2, 1]],
+			"starter_agvs": [[1, 3], [1, 8]],
+		},
+	}

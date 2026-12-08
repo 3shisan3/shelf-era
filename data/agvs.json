@@ -1,0 +1,24 @@
+{
+  "default_type": "standard",
+  "agv": {
+    "id": "standard",
+    "name": "Standard AGV Carrier",
+    "cost": 100,
+    "speed_cells_per_sec": 3.4,
+    "pickup_duration": 0.45,
+    "dropoff_duration": 0.35,
+    "max_count": 24,
+    "body_color": "#f97316",
+    "busy_color": "#fbbf24"
+  },
+  "types": {
+    "standard": {
+      "name": "Standard AGV Carrier",
+      "cost": 100,
+      "speed_cells_per_sec": 3.4,
+      "pickup_duration": 0.45,
+      "dropoff_duration": 0.35,
+      "max_count": 24
+    }
+  }
+}

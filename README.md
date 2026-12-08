@@ -22,8 +22,19 @@
 | 鼠标右键 | 拆除鼠标所在格的可拆除设施（返还部分金币） |
 | 数字键 `1 / 2 / 3 / 4` | 切换选择模式 / 货架 / 拣货站 / 充电桩 |
 | `B` 键或点击「购买 AGV」 | 在入库口附近部署一台新的 AGV 机器人 |
-| `Space` | 暂停 / 恢复模拟 |
+| `Space` | 暂停 / 恢复模拟（带暂停遮罩） |
+| `F` / `Tab` | 切换 `1x / 2x` 模拟倍速 |
+| `O` | 折叠 / 展开右侧订单面板 |
+| `M` | 静音 / 取消静音音效 |
 | `R`（失败后）或点击按钮 | 重开本局 |
+
+## 数据驱动配置（`data/`）
+
+- `data/config.json`：主入口与经济参数，指向各外部配置表
+- `data/buildings.json`：建筑费用、容量与可通行性
+- `data/agvs.json`：AGV 价格、移速、装卸耗时与上限
+- `data/orders.json`：订单刷新间隔、奖惩、时限与 SKU 列表
+- `data/maps/starter_warehouse.json`：仓库尺寸、码头与初始设施布局
 
 ## 构建与导出（Godot 4.7.2）
 
@@ -31,14 +42,17 @@
 # 1. 导入资产
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --import
 
-# 2. 本地 headless 自检（退出码 0、无脚本错误）
+# 2. 本地 headless 启动自检（退出码 0、无脚本错误）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300
 
-# 3. Web 导出（nothreads / gl_compatibility，输出到 docs/）
+# 3. 仓库逻辑与配置加载器 Headless 单元自检（M0-4 / M0-5）
+& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/headless_self_check.gd
+
+# 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Web"
 
-# 4. 本地 HTTP + Playwright 无头 Chromium 冒烟与截图
-python "E:\Dev\Games\ops\smoke\godot-hello\smoke_check.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208.png"
+# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/倍速/折叠/暂停 + 0 报错校验）
+python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png"
 ```
 
 - 引擎：Godot 4.7.2（工具链登记见 `E:\Dev\Games\ops\toolchain.json`）

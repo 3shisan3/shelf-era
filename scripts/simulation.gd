@@ -4,6 +4,7 @@ extends RefCounted
 const CONFIG_PATH := "res://data/config.json"
 
 var config: Dictionary = {}
+var config_warnings: Array[String] = []
 var grid: WarehouseGrid = WarehouseGrid.new()
 
 var gold: int = 320
@@ -21,6 +22,7 @@ var elapsed_time: float = 0.0
 var agvs: Array[Dictionary] = []
 var orders: Array[Dictionary] = []
 var float_texts: Array[Dictionary] = []
+var events: Array[String] = []
 
 var _next_agv_id: int = 1
 var _next_order_id: int = 1
@@ -41,18 +43,12 @@ func _init() -> void:
 	reset()
 
 
-func load_config(path: String = CONFIG_PATH) -> void:
-	var loaded := false
-	if FileAccess.file_exists(path):
-		var raw := FileAccess.get_file_as_string(path)
-		var parsed: Variant = JSON.parse_string(raw)
-		if typeof(parsed) == TYPE_DICTIONARY:
-			config = parsed
-			loaded = true
-
-	if not loaded:
-		push_warning("Fallback default config used because %s could not be parsed." % path)
-		config = _build_fallback_config()
+func load_config(path: String = CONFIG_PATH, map_override_path: String = "") -> void:
+	var bundle := ConfigLoader.load_bundle(path, map_override_path)
+	config = bundle["config"]
+	config_warnings = bundle["warnings"]
+	for w in config_warnings:
+		push_warning("ConfigLoader: %s" % w)
 
 	_sku_list.clear()
 	_sku_colors.clear()
@@ -92,6 +88,7 @@ func reset() -> void:
 	agvs.clear()
 	orders.clear()
 	float_texts.clear()
+	events.clear()
 	_next_agv_id = 1
 	_next_order_id = 1
 	_rng.seed = 20261208
@@ -140,6 +137,7 @@ func _spawn_agv_at(cell: Vector2i) -> Dictionary:
 		"grid_pos": cell,
 		"world_pos": grid.cell_to_world(cell),
 		"heading": 0.0,
+		"facing_x": 1.0,
 		"state": "idle",
 		"path": _make_empty_path(),
 		"path_index": 0,
@@ -172,6 +170,87 @@ func get_building_capacity(building_key: String) -> int:
 func get_agv_cost() -> int:
 	var agv_cfg: Dictionary = config.get("agv", {})
 	return int(agv_cfg.get("cost", 100))
+
+
+func get_agv_max_count() -> int:
+	var agv_cfg: Dictionary = config.get("agv", {})
+	return int(agv_cfg.get("max_count", 24))
+
+
+func get_reputation_pct() -> int:
+	if max_timeouts <= 0:
+		return 100
+	var left := maxi(0, max_timeouts - timeouts)
+	return int(round(float(left) / float(max_timeouts) * 100.0))
+
+
+func set_speed(mult: float) -> void:
+	sim_speed = clampf(mult, 0.5, 4.0)
+
+
+func drain_events() -> Array[String]:
+	var copy: Array[String] = []
+	for ev in events:
+		copy.append(ev)
+	events.clear()
+	return copy
+
+
+func get_demolish_refund(cell: Vector2i) -> int:
+	var tile_id := grid.get_tile(cell)
+	var bkey := _tile_id_to_building_key(tile_id)
+	if bkey == "":
+		return 0
+	var cost := get_building_cost(bkey)
+	var econ_cfg: Dictionary = config.get("economy", {})
+	var ratio := float(econ_cfg.get("demolish_refund_ratio", 0.5))
+	return int(round(float(cost) * ratio))
+
+
+func get_cell_summary(cell: Vector2i) -> Dictionary:
+	if not grid.in_bounds(cell):
+		return {"valid": false}
+	var tile_id := grid.get_tile(cell)
+	var title := "Floor"
+	var detail := "Open aisle tile"
+	var demolishable := false
+	var refund := 0
+	match tile_id:
+		WarehouseGrid.TileType.SHELF:
+			title = "Storage Shelf"
+			var cap := get_building_capacity("shelf")
+			var items: Array = grid.shelf_stock.get(cell, [])
+			var sku_names: Array[String] = []
+			for s in items:
+				sku_names.append(get_sku_label(str(s)))
+			var list_txt := ", ".join(sku_names) if sku_names.size() > 0 else "Empty"
+			detail = "Stock %d/%d (%s)" % [items.size(), cap, list_txt]
+			demolishable = true
+			refund = get_demolish_refund(cell)
+		WarehouseGrid.TileType.PICK_STATION:
+			title = "Pick Station"
+			detail = "+%dG bonus & faster handling" % int(config.get("economy", {}).get("pick_station_bonus", 8))
+			demolishable = true
+			refund = get_demolish_refund(cell)
+		WarehouseGrid.TileType.CHARGER:
+			title = "Charging Pad"
+			detail = "AGV service & power bay"
+			demolishable = true
+			refund = get_demolish_refund(cell)
+		WarehouseGrid.TileType.INBOUND:
+			title = "Inbound Dock"
+			detail = "Fixed supply dock"
+		WarehouseGrid.TileType.OUTBOUND:
+			title = "Outbound Dock"
+			detail = "Fixed order dispatch dock"
+	return {
+		"valid": true,
+		"tile_id": tile_id,
+		"title": title,
+		"detail": detail,
+		"demolishable": demolishable,
+		"refund": refund,
+	}
 
 
 func get_sku_color(sku_id: String) -> Color:
@@ -360,6 +439,7 @@ func _handle_order_timeout(order_id: int, penalty: int) -> void:
 
 	timeouts += 1
 	gold -= penalty
+	events.append("timeout")
 
 	var outbounds := grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)
 	var fx_pos := grid.get_world_size() * 0.5
@@ -559,6 +639,8 @@ func _advance_agv_along_path(agv: Dictionary, speed_px: float, dt: float) -> boo
 
 	if dist > 0.001:
 		agv["heading"] = diff.angle()
+		if absf(diff.x) > 1.0:
+			agv["facing_x"] = 1.0 if diff.x > 0.0 else -1.0
 
 	if move_dist >= dist:
 		agv["world_pos"] = target_pos
@@ -650,6 +732,7 @@ func _finish_dropoff(agv: Dictionary) -> void:
 		total_earned += reward
 		completed_orders += 1
 		orders.remove_at(oidx)
+		events.append("deliver")
 		_add_float_text(agv["world_pos"], "+%dG" % reward, Color(0.28, 0.94, 0.56))
 
 	agv["state"] = "idle"
@@ -696,9 +779,11 @@ func _check_fail_conditions() -> void:
 	if timeouts >= max_timeouts:
 		game_over = true
 		game_over_reason = "Order timeouts reached %d/%d — warehouse reputation collapsed." % [timeouts, max_timeouts]
+		events.append("gameover")
 	elif gold < 0:
 		game_over = true
 		game_over_reason = "Gold dropped below 0 (%dG) — warehouse went bankrupt." % gold
+		events.append("gameover")
 
 
 func _find_order_index(order_id: int) -> int:

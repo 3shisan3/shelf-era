@@ -1,0 +1,49 @@
+{
+  "buildings": {
+    "shelf": {
+      "tile_id": 1,
+      "name": "Storage Shelf",
+      "cost": 40,
+      "walkable": false,
+      "demolishable": true,
+      "capacity": 4,
+      "color": "#334e68"
+    },
+    "pick_station": {
+      "tile_id": 2,
+      "name": "Pick Station",
+      "cost": 80,
+      "walkable": true,
+      "demolishable": true,
+      "capacity": 0,
+      "color": "#7c3aed"
+    },
+    "charger": {
+      "tile_id": 3,
+      "name": "Charging Pad",
+      "cost": 60,
+      "walkable": true,
+      "demolishable": true,
+      "capacity": 0,
+      "color": "#059669"
+    },
+    "inbound": {
+      "tile_id": 4,
+      "name": "Inbound Dock",
+      "cost": 0,
+      "walkable": true,
+      "demolishable": false,
+      "capacity": 0,
+      "color": "#0284c7"
+    },
+    "outbound": {
+      "tile_id": 5,
+      "name": "Outbound Dock",
+      "cost": 0,
+      "walkable": true,
+      "demolishable": false,
+      "capacity": 0,
+      "color": "#d97706"
+    }
+  }
+}

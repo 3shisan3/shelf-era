@@ -1,0 +1,16 @@
+{
+  "orders": {
+    "spawn_interval": 4.2,
+    "max_active": 6,
+    "initial_count": 3,
+    "base_reward": 35,
+    "reward_variance": 15,
+    "base_deadline": 26.0,
+    "deadline_variance": 8.0,
+    "skus": [
+      { "id": "elec", "label": "ELEC", "color": "#38bdf8" },
+      { "id": "pack", "label": "PACK", "color": "#f59e0b" },
+      { "id": "part", "label": "PART", "color": "#34d399" }
+    ]
+  }
+}
