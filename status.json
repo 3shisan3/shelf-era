@@ -9,11 +9,11 @@
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "none",
+  "deploy_status": "ok",
   "next_step": "按 PLAN.md 完成 M0 的第 1 条交付物",
   "blocked": false,
   "blocked_reason": "",
   "shifts": 0,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-08T08:42:06+08:00"
+  "updated_at": "2026-12-08T08:42:57+08:00"
 }
