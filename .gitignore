@@ -1,6 +1,9 @@
 # Godot 编辑器缓存
 .godot/
 
+# 项目局部 Python 虚拟环境（不提交）
+.venv/
+
 # 构建中间产物
 /build/
 /artifacts/

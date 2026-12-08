@@ -1,16 +1,17 @@
 {
   "orders": {
-    "spawn_interval": 4.2,
+    "spawn_interval": 4.4,
     "max_active": 6,
     "initial_count": 3,
-    "base_reward": 35,
-    "reward_variance": 15,
-    "base_deadline": 26.0,
+    "base_reward": 42,
+    "reward_variance": 18,
+    "base_deadline": 36.0,
     "deadline_variance": 8.0,
     "skus": [
-      { "id": "elec", "label": "ELEC", "color": "#38bdf8" },
-      { "id": "pack", "label": "PACK", "color": "#f59e0b" },
-      { "id": "part", "label": "PART", "color": "#34d399" }
+      { "id": "elec", "label": "电子", "color": "#38bdf8" },
+      { "id": "pack", "label": "日用", "color": "#f59e0b" },
+      { "id": "part", "label": "零件", "color": "#34d399" },
+      { "id": "med",  "label": "医药", "color": "#fb7185" }
     ]
   }
 }

@@ -16,8 +16,15 @@ var cell_size: float = 52.0
 
 # Flat tile storage (no per-cell nodes)
 var tiles: PackedInt32Array = PackedInt32Array()
-# Shelf inventory: Vector2i -> Array[String] of SKU ids
+# Shelf multi-SKU slot storage: Vector2i -> Array[String] of SKU ids
 var shelf_stock: Dictionary = {}
+# Optional per-shelf SKU filter: Vector2i -> String ("" = multi-SKU mixed storage)
+var shelf_filter: Dictionary = {}
+# Incoming restock slot reservations: Vector2i -> int
+var shelf_reserved_in: Dictionary = {}
+# Outgoing pickup SKU reservations: Vector2i -> Array[String]
+var shelf_reserved_out: Dictionary = {}
+
 var astar: AStarGrid2D = AStarGrid2D.new()
 
 
@@ -28,6 +35,9 @@ func setup(p_width: int, p_height: int, p_cell_size: float) -> void:
 	tiles.resize(width * height)
 	tiles.fill(TileType.FLOOR)
 	shelf_stock.clear()
+	shelf_filter.clear()
+	shelf_reserved_in.clear()
+	shelf_reserved_out.clear()
 
 	astar = AStarGrid2D.new()
 	astar.region = Rect2i(0, 0, width, height)
@@ -72,8 +82,17 @@ func set_tile(cell: Vector2i, tile_type: int) -> void:
 	if tile_type == TileType.SHELF:
 		if not shelf_stock.has(cell):
 			shelf_stock[cell] = []
+		if not shelf_filter.has(cell):
+			shelf_filter[cell] = ""
+		if not shelf_reserved_in.has(cell):
+			shelf_reserved_in[cell] = 0
+		if not shelf_reserved_out.has(cell):
+			shelf_reserved_out[cell] = []
 	elif prev == TileType.SHELF:
 		shelf_stock.erase(cell)
+		shelf_filter.erase(cell)
+		shelf_reserved_in.erase(cell)
+		shelf_reserved_out.erase(cell)
 
 
 func cell_to_world(cell: Vector2i) -> Vector2:
@@ -129,18 +148,75 @@ func would_block_docks(candidate_cell: Vector2i) -> bool:
 
 	var inbounds := get_tiles_of_type(TileType.INBOUND)
 	var outbounds := get_tiles_of_type(TileType.OUTBOUND)
-	var reachable := false
-	for ib in inbounds:
-		for ob in outbounds:
-			var path := astar.get_id_path(ib, ob)
-			if path.size() > 0:
-				reachable = true
+	var reachable := true
+	# Ensure every inbound can reach at least one outbound and vice versa
+	if inbounds.is_empty() or outbounds.is_empty():
+		reachable = false
+	else:
+		for ib in inbounds:
+			var ib_ok := false
+			for ob in outbounds:
+				if astar.get_id_path(ib, ob).size() > 0:
+					ib_ok = true
+					break
+			if not ib_ok:
+				reachable = false
 				break
 		if reachable:
-			break
+			for ob in outbounds:
+				var ob_ok := false
+				for ib in inbounds:
+					if astar.get_id_path(ib, ob).size() > 0:
+						ob_ok = true
+						break
+				if not ob_ok:
+					reachable = false
+					break
 
 	astar.set_point_solid(candidate_cell, was_solid)
 	return not reachable
+
+
+# --- M1-1: Multi-SKU Shelf Slot & Reservation Management ---
+
+func set_shelf_filter(cell: Vector2i, sku_id: String) -> void:
+	if get_tile(cell) == TileType.SHELF:
+		shelf_filter[cell] = sku_id
+
+
+func get_shelf_filter(cell: Vector2i) -> String:
+	return str(shelf_filter.get(cell, ""))
+
+
+func shelf_accepts_sku(cell: Vector2i, sku: String) -> bool:
+	if get_tile(cell) != TileType.SHELF:
+		return false
+	var flt := get_shelf_filter(cell)
+	return flt == "" or flt == sku
+
+
+func get_shelf_reserved_in(cell: Vector2i) -> int:
+	return int(shelf_reserved_in.get(cell, 0))
+
+
+func get_shelf_free_slots(cell: Vector2i, capacity: int) -> int:
+	if get_tile(cell) != TileType.SHELF:
+		return 0
+	var items: Array = shelf_stock.get(cell, [])
+	var res_in := int(shelf_reserved_in.get(cell, 0))
+	return maxi(0, capacity - items.size() - res_in)
+
+
+func reserve_shelf_in(cell: Vector2i, capacity: int) -> bool:
+	if get_shelf_free_slots(cell, capacity) <= 0:
+		return false
+	shelf_reserved_in[cell] = int(shelf_reserved_in.get(cell, 0)) + 1
+	return true
+
+
+func release_shelf_in(cell: Vector2i) -> void:
+	if shelf_reserved_in.has(cell):
+		shelf_reserved_in[cell] = maxi(0, int(shelf_reserved_in[cell]) - 1)
 
 
 func add_shelf_item(cell: Vector2i, sku: String, capacity: int) -> bool:
@@ -171,3 +247,66 @@ func shelf_has_sku(cell: Vector2i, sku: String) -> bool:
 		return false
 	var items: Array = shelf_stock[cell]
 	return items.has(sku)
+
+
+func get_shelf_available_sku_count(cell: Vector2i, sku: String) -> int:
+	if not shelf_stock.has(cell):
+		return 0
+	var stock_items: Array = shelf_stock[cell]
+	var count := 0
+	for s in stock_items:
+		if str(s) == sku:
+			count += 1
+	if count == 0:
+		return 0
+	var res_out: Array = shelf_reserved_out.get(cell, [])
+	for r in res_out:
+		if str(r) == sku:
+			count -= 1
+	return maxi(0, count)
+
+
+func reserve_shelf_out(cell: Vector2i, sku: String) -> bool:
+	if get_shelf_available_sku_count(cell, sku) <= 0:
+		return false
+	if not shelf_reserved_out.has(cell):
+		shelf_reserved_out[cell] = []
+	var res_out: Array = shelf_reserved_out[cell]
+	res_out.append(sku)
+	return true
+
+
+func release_shelf_out(cell: Vector2i, sku: String) -> void:
+	if not shelf_reserved_out.has(cell):
+		return
+	var res_out: Array = shelf_reserved_out[cell]
+	var idx := res_out.find(sku)
+	if idx != -1:
+		res_out.remove_at(idx)
+
+
+func consume_reserved_shelf_item(cell: Vector2i, sku: String) -> bool:
+	release_shelf_out(cell, sku)
+	return take_shelf_item(cell, sku)
+
+
+func get_total_shelf_stock() -> int:
+	var total := 0
+	for items_var in shelf_stock.values():
+		var items: Array = items_var
+		total += items.size()
+	return total
+
+
+func get_total_shelf_capacity(capacity: int) -> int:
+	return shelf_stock.size() * capacity
+
+
+func get_sku_stock_counts() -> Dictionary:
+	var counts: Dictionary = {}
+	for items_var in shelf_stock.values():
+		var items: Array = items_var
+		for s in items:
+			var key := str(s)
+			counts[key] = int(counts.get(key, 0)) + 1
+	return counts

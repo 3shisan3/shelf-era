@@ -20,14 +20,16 @@ var _mouse_in_world: bool = false
 @onready var camera: Camera2D = $Camera2D
 @onready var hud_layer: CanvasLayer = $HudLayer
 
-# UI Texture cache
+# UI Texture & Font cache
 var _ui_tex: Dictionary = {}
 var _btn_styles: Dictionary = {}
+var _ui_font: Font = null
 
 # HUD references
 var _hud_root: Control
 var _lbl_gold: Label
 var _lbl_orders: Label
+var _lbl_stock: Label
 var _lbl_rep: Label
 var _lbl_agvs: Label
 var _lbl_status: Label
@@ -71,6 +73,8 @@ func _ready() -> void:
 	warehouse_view.selected_tool = _selected_tool
 
 	_load_ui_assets()
+	if _ui_font != null:
+		warehouse_view.ui_font = _ui_font
 	_center_camera()
 	_build_hud()
 	_refresh_tool_buttons()
@@ -88,6 +92,10 @@ func _load_tex(path: String) -> Texture2D:
 
 
 func _load_ui_assets() -> void:
+	if ResourceLoader.exists("res://assets/fonts/NotoSansSC-Subset.otf"):
+		var fres := load("res://assets/fonts/NotoSansSC-Subset.otf")
+		if fres is Font:
+			_ui_font = fres
 	var paths := {
 		"panel_flat": "res://assets/ui/panel_flat.png",
 		"panel_border": "res://assets/ui/panel_border.png",
@@ -120,6 +128,7 @@ func _load_ui_assets() -> void:
 		"crate_elec": "res://assets/sprites/crate_elec.png",
 		"crate_pack": "res://assets/sprites/crate_pack.png",
 		"crate_part": "res://assets/sprites/crate_part.png",
+		"crate_med": "res://assets/sprites/crate_med.png",
 	}
 	for k in paths.keys():
 		_ui_tex[k] = _load_tex(paths[k])
@@ -310,6 +319,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					sfx.play("error")
 					_show_toast(str(res["reason"]))
+			elif _selected_tool == "" and sim.grid.in_bounds(cell):
+				if sim.grid.get_tile(cell) == WarehouseGrid.TileType.SHELF:
+					var next_flt := sim.cycle_shelf_filter(cell)
+					sfx.play("click", -8.0)
+					var flt_name := "混放（全品类）" if next_flt == "" else "专放：" + sim.get_sku_label(next_flt)
+					_show_toast("货架 [%d,%d] 储位策略：%s" % [cell.x, cell.y, flt_name])
 		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 			if sim.paused or sim.game_over or _is_over_hud(event.position):
 				return
@@ -358,7 +373,7 @@ func _on_buy_agv() -> void:
 	var res := sim.try_buy_agv()
 	if res["ok"]:
 		sfx.play("buy_agv")
-		_show_toast("AGV deployed (-%dG)" % sim.get_agv_cost())
+		_show_toast("已部署新 AGV（-%dG）" % sim.get_agv_cost())
 	else:
 		sfx.play("error")
 		_show_toast(str(res["reason"]))
@@ -398,7 +413,7 @@ func _on_toggle_orders_collapsed() -> void:
 		_order_panel.offset_bottom = 102.0 if _orders_collapsed else 448.0
 	if _btn_collapse_orders != null:
 		_btn_collapse_orders.icon = _ui_tex.get("ico_down") if _orders_collapsed else _ui_tex.get("ico_up")
-		_btn_collapse_orders.tooltip_text = "Expand Orders (O)" if _orders_collapsed else "Collapse Orders (O)"
+		_btn_collapse_orders.tooltip_text = "展开订单队列 (O)" if _orders_collapsed else "折叠订单队列 (O)"
 
 
 func _on_restart() -> void:
@@ -407,7 +422,7 @@ func _on_restart() -> void:
 	_center_camera()
 	_refresh_speed_buttons()
 	_refresh_hud(true)
-	_show_toast("Warehouse shift restarted")
+	_show_toast("仓储班次已重置")
 
 
 func _show_toast(msg: String) -> void:
@@ -423,6 +438,11 @@ func _build_hud() -> void:
 	_hud_root.name = "HudRoot"
 	_hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if _ui_font != null:
+		var hud_theme := Theme.new()
+		hud_theme.default_font = _ui_font
+		hud_theme.default_font_size = 14
+		_hud_root.theme = hud_theme
 	hud_layer.add_child(_hud_root)
 
 	# --- PAUSE OVERLAY (placed before top/bottom bars so top bar remains clickable) ---
@@ -466,7 +486,7 @@ func _build_hud() -> void:
 	p_title_row.add_child(_make_icon_rect(_ui_tex.get("ico_pause"), 22, Color(0.99, 0.82, 0.30)))
 
 	var p_title := Label.new()
-	p_title.text = "SHIFT PAUSED"
+	p_title.text = "班次已暂停"
 	p_title.add_theme_font_size_override("font_size", 20)
 	p_title.add_theme_color_override("font_color", Color(0.99, 0.86, 0.42))
 	p_title_row.add_child(p_title)
@@ -483,21 +503,21 @@ func _build_hud() -> void:
 	pause_box.add_child(p_btn_row)
 
 	var btn_resume := Button.new()
-	btn_resume.text = "Resume (Space)"
+	btn_resume.text = "继续运行 (Space)"
 	btn_resume.icon = _ui_tex.get("ico_play")
 	_apply_button_theme(btn_resume, "green")
 	btn_resume.pressed.connect(_on_toggle_pause)
 	p_btn_row.add_child(btn_resume)
 
 	_pause_speed_btn = Button.new()
-	_pause_speed_btn.text = "Speed: 1x"
+	_pause_speed_btn.text = "倍速：1x"
 	_pause_speed_btn.icon = _ui_tex.get("ico_fast")
 	_apply_button_theme(_pause_speed_btn, "blue")
 	_pause_speed_btn.pressed.connect(func() -> void: _on_set_speed(2.0 if sim.sim_speed < 1.5 else 1.0))
 	p_btn_row.add_child(_pause_speed_btn)
 
 	var btn_p_restart := Button.new()
-	btn_p_restart.text = "Restart Shift"
+	btn_p_restart.text = "重置班次"
 	btn_p_restart.icon = _ui_tex.get("ico_restart")
 	_apply_button_theme(btn_p_restart, "yellow")
 	btn_p_restart.pressed.connect(_on_restart)
@@ -521,8 +541,8 @@ func _build_hud() -> void:
 	top_panel.add_child(top_row)
 
 	var title := Label.new()
-	title.text = "SHELF ERA"
-	title.add_theme_font_size_override("font_size", 17)
+	title.text = "货架纪元"
+	title.add_theme_font_size_override("font_size", 18)
 	title.add_theme_color_override("font_color", Color(0.38, 0.86, 0.99))
 	top_row.add_child(title)
 
@@ -563,6 +583,15 @@ func _build_hud() -> void:
 	agv_group.add_child(_lbl_agvs)
 	top_row.add_child(agv_group)
 
+	var stock_group := HBoxContainer.new()
+	stock_group.add_theme_constant_override("separation", 5)
+	stock_group.add_child(_make_icon_rect(_ui_tex.get("shelf_icon"), 20, Color.WHITE))
+	_lbl_stock = Label.new()
+	_lbl_stock.add_theme_font_size_override("font_size", 14)
+	_lbl_stock.add_theme_color_override("font_color", Color(0.56, 0.88, 1.0))
+	stock_group.add_child(_lbl_stock)
+	top_row.add_child(stock_group)
+
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -577,7 +606,7 @@ func _build_hud() -> void:
 	_btn_speed_1x.name = "BtnSpeed1x"
 	_btn_speed_1x.text = "1x"
 	_btn_speed_1x.icon = _ui_tex.get("ico_play")
-	_btn_speed_1x.tooltip_text = "Normal Speed (1x)"
+	_btn_speed_1x.tooltip_text = "正常倍速 (1x)"
 	_btn_speed_1x.pressed.connect(func() -> void: _on_set_speed(1.0))
 	top_row.add_child(_btn_speed_1x)
 
@@ -585,15 +614,15 @@ func _build_hud() -> void:
 	_btn_speed_2x.name = "BtnSpeed2x"
 	_btn_speed_2x.text = "2x"
 	_btn_speed_2x.icon = _ui_tex.get("ico_fast")
-	_btn_speed_2x.tooltip_text = "Fast Speed (2x, Key F)"
+	_btn_speed_2x.tooltip_text = "二倍加速 (2x, 快捷键 F)"
 	_btn_speed_2x.pressed.connect(func() -> void: _on_set_speed(2.0))
 	top_row.add_child(_btn_speed_2x)
 
 	_btn_pause = Button.new()
 	_btn_pause.name = "BtnPause"
-	_btn_pause.text = "Pause"
+	_btn_pause.text = "暂停"
 	_btn_pause.icon = _ui_tex.get("ico_pause")
-	_btn_pause.tooltip_text = "Pause / Resume (Space)"
+	_btn_pause.tooltip_text = "暂停 / 继续 (Space)"
 	_apply_button_theme(_btn_pause, "grey")
 	_btn_pause.pressed.connect(_on_toggle_pause)
 	top_row.add_child(_btn_pause)
@@ -602,7 +631,7 @@ func _build_hud() -> void:
 	_btn_mute.name = "BtnMute"
 	_btn_mute.text = ""
 	_btn_mute.icon = _ui_tex.get("ico_audio_on")
-	_btn_mute.tooltip_text = "Mute / Unmute SFX (M)"
+	_btn_mute.tooltip_text = "静音 / 开启音效 (M)"
 	_apply_button_theme(_btn_mute, "grey")
 	_btn_mute.custom_minimum_size = Vector2(38, 34)
 	_btn_mute.pressed.connect(_on_toggle_mute)
@@ -610,9 +639,9 @@ func _build_hud() -> void:
 
 	var btn_restart := Button.new()
 	btn_restart.name = "BtnRestart"
-	btn_restart.text = "Reset"
+	btn_restart.text = "重置"
 	btn_restart.icon = _ui_tex.get("ico_restart")
-	btn_restart.tooltip_text = "Restart Shift"
+	btn_restart.tooltip_text = "重置当前仓储班次"
 	_apply_button_theme(btn_restart, "red", Color(1.0, 0.97, 0.97))
 	btn_restart.pressed.connect(_on_restart)
 	top_row.add_child(btn_restart)
@@ -645,7 +674,7 @@ func _build_hud() -> void:
 	order_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_list"), 18, Color(0.55, 0.85, 1.0)))
 
 	_order_header_label = Label.new()
-	_order_header_label.text = "ORDERS (0)"
+	_order_header_label.text = "订单队列 (0)"
 	_order_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_order_header_label.add_theme_font_size_override("font_size", 14)
 	_order_header_label.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
@@ -654,7 +683,7 @@ func _build_hud() -> void:
 	_btn_collapse_orders = Button.new()
 	_btn_collapse_orders.name = "BtnCollapseOrders"
 	_btn_collapse_orders.icon = _ui_tex.get("ico_up")
-	_btn_collapse_orders.tooltip_text = "Collapse Orders (O)"
+	_btn_collapse_orders.tooltip_text = "折叠订单队列 (O)"
 	_apply_button_theme(_btn_collapse_orders, "grey")
 	_btn_collapse_orders.custom_minimum_size = Vector2(30, 26)
 	_btn_collapse_orders.pressed.connect(_on_toggle_orders_collapsed)
@@ -688,10 +717,10 @@ func _build_hud() -> void:
 	bottom_panel.add_child(bottom_row)
 
 	var tool_defs: Array[Array] = [
-		["shelf", "[1] Shelf (%dG)" % sim.get_building_cost("shelf"), "shelf_icon", "Build Storage Shelf (4 SKU slots)"],
-		["pick_station", "[2] Pick (%dG)" % sim.get_building_cost("pick_station"), "pick_icon", "Build Pick Station (+reward & faster handling)"],
-		["charger", "[3] Charger (%dG)" % sim.get_building_cost("charger"), "charger_icon", "Build AGV Charging Pad"],
-		["", "[4] Inspect", "ico_info", "Inspect tiles & demolish with RMB"],
+		["shelf", "[1] 货架 (%dG)" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
+		["pick_station", "[2] 拣货站 (%dG)" % sim.get_building_cost("pick_station"), "pick_icon", "建造拣货打包站（同时打包 3 笔订单）"],
+		["charger", "[3] 充电桩 (%dG)" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩"],
+		["", "[4] 检视", "ico_info", "检视地块 / 左键切换货架品类筛选 / 右键拆除"],
 	]
 	for td in tool_defs:
 		var tkey := str(td[0])
@@ -707,9 +736,9 @@ func _build_hud() -> void:
 
 	_btn_buy_agv = Button.new()
 	_btn_buy_agv.name = "BtnBuyAgv"
-	_btn_buy_agv.text = "[B] Buy AGV (%dG)" % sim.get_agv_cost()
+	_btn_buy_agv.text = "[B] 购入 AGV (%dG)" % sim.get_agv_cost()
 	_btn_buy_agv.icon = _ui_tex.get("agv_icon")
-	_btn_buy_agv.tooltip_text = "Deploy a new autonomous AGV carrier"
+	_btn_buy_agv.tooltip_text = "部署一台新的自动搬运 AGV 机器人"
 	_apply_button_theme(_btn_buy_agv, "green", Color(0.06, 0.14, 0.08), false)
 	_btn_buy_agv.pressed.connect(_on_buy_agv)
 	bottom_row.add_child(_btn_buy_agv)
@@ -720,7 +749,7 @@ func _build_hud() -> void:
 	bottom_row.add_child(b_spacer)
 
 	var hint := Label.new()
-	hint.text = "LMB Build | RMB Demolish | WASD/MMB Pan | Wheel Zoom | Space Pause | F 2x"
+	hint.text = "左键建造 | 右键拆除 | WASD/中键平移 | 滚轮缩放 | 空格暂停 | F 二倍速"
 	hint.add_theme_font_size_override("font_size", 12)
 	hint.add_theme_color_override("font_color", Color(0.66, 0.76, 0.86))
 	bottom_row.add_child(hint)
@@ -819,7 +848,7 @@ func _build_hud() -> void:
 	go_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_warning"), 24, Color(0.98, 0.38, 0.40)))
 
 	var go_title := Label.new()
-	go_title.text = "SHIFT FAILED — GAME OVER"
+	go_title.text = "班次失败 · 游戏结束"
 	go_title.add_theme_font_size_override("font_size", 20)
 	go_title.add_theme_color_override("font_color", Color(0.99, 0.44, 0.44))
 	go_hdr.add_child(go_title)
@@ -839,7 +868,7 @@ func _build_hud() -> void:
 
 	var go_btn := Button.new()
 	go_btn.name = "BtnGameOverRestart"
-	go_btn.text = "Restart Shift (R)"
+	go_btn.text = "重新开始班次 (R)"
 	go_btn.icon = _ui_tex.get("ico_restart")
 	_apply_button_theme(go_btn, "green")
 	go_btn.pressed.connect(_on_restart)
@@ -867,7 +896,7 @@ func _refresh_speed_buttons() -> void:
 		_apply_button_theme(_btn_speed_1x, "blue", Color(0.97, 0.99, 1.0))
 		_apply_button_theme(_btn_speed_2x, "grey", Color(0.10, 0.14, 0.20))
 	if _pause_speed_btn != null:
-		_pause_speed_btn.text = "Speed: 2x" if is_fast else "Speed: 1x"
+		_pause_speed_btn.text = "倍速：2x" if is_fast else "倍速：1x"
 
 
 func _refresh_mute_button() -> void:
@@ -886,6 +915,8 @@ func _get_sku_crate_icon(sku_id: String) -> Texture2D:
 			return _ui_tex.get("crate_pack")
 		"part":
 			return _ui_tex.get("crate_part")
+		"med":
+			return _ui_tex.get("crate_med")
 		_:
 			return _ui_tex.get("crate_elec")
 
@@ -908,26 +939,29 @@ func _refresh_hover_tooltip() -> void:
 		var bname := str(bcfg.get("name", _selected_tool))
 		var cost := int(bcfg.get("cost", 0))
 		var check := sim.can_build(cell, _selected_tool)
-		_hover_title_lbl.text = "%s  (-%dG)  [%d,%d]" % [bname, cost, cell.x, cell.y]
+		_hover_title_lbl.text = "%s（-%dG） [%d,%d]" % [bname, cost, cell.x, cell.y]
 		if bool(check["ok"]):
-			_hover_detail_lbl.text = "LMB: Build here"
+			_hover_detail_lbl.text = "左键：在此建造"
 			_hover_detail_lbl.add_theme_color_override("font_color", Color(0.36, 0.96, 0.60))
 		else:
-			_hover_detail_lbl.text = "Blocked: %s" % str(check["reason"])
+			_hover_detail_lbl.text = "无法建造：%s" % str(check["reason"])
 			_hover_detail_lbl.add_theme_color_override("font_color", Color(0.99, 0.45, 0.45))
 
 		if bool(summary["demolishable"]):
-			_hover_hint_lbl.text = "%s | RMB: Demolish (+%dG)" % [str(summary["detail"]), int(summary["refund"])]
+			_hover_hint_lbl.text = "%s | 右键：拆除（+%dG）" % [str(summary["detail"]), int(summary["refund"])]
 			_hover_hint_lbl.visible = true
 		else:
 			_hover_hint_lbl.text = str(summary["detail"])
 			_hover_hint_lbl.visible = true
 	else:
-		_hover_title_lbl.text = "%s  [%d,%d]" % [str(summary["title"]), cell.x, cell.y]
+		_hover_title_lbl.text = "%s [%d,%d]" % [str(summary["title"]), cell.x, cell.y]
 		_hover_detail_lbl.text = str(summary["detail"])
 		_hover_detail_lbl.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
-		if bool(summary["demolishable"]):
-			_hover_hint_lbl.text = "RMB: Demolish (+%dG refund)" % int(summary["refund"])
+		if int(summary["tile_id"]) == WarehouseGrid.TileType.SHELF:
+			_hover_hint_lbl.text = "左键：切换专放品类 | 右键：拆除（返还 +%dG）" % int(summary["refund"])
+			_hover_hint_lbl.visible = true
+		elif bool(summary["demolishable"]):
+			_hover_hint_lbl.text = "右键：拆除（返还 +%dG）" % int(summary["refund"])
 			_hover_hint_lbl.visible = true
 		else:
 			_hover_hint_lbl.visible = false
@@ -951,9 +985,9 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		return
 
 	_lbl_gold.text = "%dG" % sim.gold
-	_lbl_orders.text = "Delivered: %d" % sim.completed_orders
+	_lbl_orders.text = "交付 %d" % sim.completed_orders
 	var rep_pct := sim.get_reputation_pct()
-	_lbl_rep.text = "Rep %d%% (%d/%d)" % [rep_pct, sim.timeouts, sim.max_timeouts]
+	_lbl_rep.text = "信誉 %d%% (%d/%d)" % [rep_pct, sim.timeouts, sim.max_timeouts]
 	if rep_pct <= 40:
 		_lbl_rep.add_theme_color_override("font_color", Color(1.0, 0.36, 0.38))
 	elif rep_pct <= 70:
@@ -961,11 +995,14 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	else:
 		_lbl_rep.add_theme_color_override("font_color", Color(0.72, 0.92, 0.80))
 
-	_lbl_agvs.text = "AGVs: %d/%d" % [sim.agvs.size(), sim.get_agv_max_count()]
+	_lbl_agvs.text = "AGV %d/%d" % [sim.agvs.size(), sim.get_agv_max_count()]
+	if _lbl_stock != null:
+		var inv := sim.get_total_inventory_summary()
+		_lbl_stock.text = "库存 %d/%d" % [int(inv["stock"]), int(inv["capacity"])]
 	var speed_tag := "2x" if sim.sim_speed >= 1.5 else "1x"
-	_lbl_status.text = "PAUSED" if sim.paused else ("GAME OVER" if sim.game_over else "RUN %s" % speed_tag)
+	_lbl_status.text = "已暂停" if sim.paused else ("已结束" if sim.game_over else "运行 %s" % speed_tag)
 
-	_btn_pause.text = "Resume" if sim.paused else "Pause"
+	_btn_pause.text = "继续" if sim.paused else "暂停"
 	_btn_pause.icon = _ui_tex.get("ico_play") if sim.paused else _ui_tex.get("ico_pause")
 	_apply_button_theme(_btn_pause, "yellow" if sim.paused else "grey")
 
@@ -974,7 +1011,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		_btn_buy_agv.disabled = not can_afford_agv
 
 	if _order_header_label != null:
-		_order_header_label.text = "ORDERS (%d)" % sim.orders.size()
+		_order_header_label.text = "订单队列 (%d)" % sim.orders.size()
 
 	if rebuild_orders and not _orders_collapsed:
 		for child in _order_list_box.get_children():
@@ -982,7 +1019,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 
 		if sim.orders.is_empty():
 			var empty_lbl := Label.new()
-			empty_lbl.text = "Awaiting next dispatch..."
+			empty_lbl.text = "等待新订单派发..."
 			empty_lbl.add_theme_font_size_override("font_size", 12)
 			empty_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.82))
 			_order_list_box.add_child(empty_lbl)
@@ -992,7 +1029,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				var t_left := maxf(0.0, float(order["time_left"]))
 				var dl := maxf(1.0, float(order["deadline"]))
 				var ratio := clampf(t_left / dl, 0.0, 1.0)
-				var urgent := t_left < 8.0
+				var urgent := t_left < 9.0
 				var sku_id := str(order["sku"])
 				var border_col := Color(0.98, 0.34, 0.36) if urgent else sim.get_sku_color(sku_id)
 				card.add_theme_stylebox_override(
@@ -1014,7 +1051,20 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				var lbl_left := Label.new()
 				var sku_lbl := sim.get_sku_label(sku_id)
 				var raw_st := str(order["state"])
-				var st_tag := "WAIT" if raw_st == "pending" else ("ASGN" if raw_st == "assigned" else "CARRY")
+				var st_tag := "待分配"
+				match raw_st:
+					"pending":
+						st_tag = "待取货"
+					"to_pick":
+						st_tag = "取货中"
+					"to_pack":
+						st_tag = "送拣货"
+					"packing":
+						st_tag = "打包 %d%%" % int(round(float(order.get("pack_progress", 0.0)) * 100.0))
+					"packed":
+						st_tag = "待发运"
+					"delivering":
+						st_tag = "送出库"
 				lbl_left.text = "#%d %s [%s]" % [int(order["id"]), sku_lbl, st_tag]
 				lbl_left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				lbl_left.add_theme_font_size_override("font_size", 12)
@@ -1022,7 +1072,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				row.add_child(lbl_left)
 
 				var lbl_right := Label.new()
-				lbl_right.text = "+%dG %.0fs" % [int(order["reward"]), t_left]
+				lbl_right.text = "+%dG %.0f秒" % [int(order["reward"]), t_left]
 				lbl_right.add_theme_font_size_override("font_size", 12)
 				lbl_right.add_theme_color_override("font_color", Color(1.0, 0.45, 0.45) if urgent else Color(0.94, 0.96, 0.98))
 				row.add_child(lbl_right)
@@ -1041,7 +1091,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	if _pause_overlay != null:
 		_pause_overlay.visible = sim.paused and not sim.game_over
 		if _pause_overlay.visible and _pause_stats_lbl != null:
-			_pause_stats_lbl.text = "Gold: %dG  |  Delivered: %d  |  AGVs: %d  |  Time: %.0fs" % [
+			_pause_stats_lbl.text = "金币：%dG  |  已交付：%d  |  AGV：%d  |  时长：%.0f秒" % [
 				sim.gold, sim.completed_orders, sim.agvs.size(), sim.elapsed_time
 			]
 
@@ -1049,6 +1099,6 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		_gameover_overlay.visible = sim.game_over
 		if sim.game_over:
 			_gameover_reason_label.text = sim.game_over_reason
-			_gameover_stats_label.text = "Delivered: %d  |  Timeouts: %d/%d  |  Earned: %dG  |  Time: %.0fs" % [
+			_gameover_stats_label.text = "已交付：%d  |  超时：%d/%d  |  总收入：%dG  |  时长：%.0f秒" % [
 				sim.completed_orders, sim.timeouts, sim.max_timeouts, sim.total_earned, sim.elapsed_time
 			]

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "files": {
     "buildings": "res://data/buildings.json",
     "agvs": "res://data/agvs.json",
@@ -11,7 +11,7 @@
     "max_timeouts": 5,
     "timeout_penalty": 25,
     "shelf_bonus": 12,
-    "pick_station_bonus": 8,
+    "pick_station_bonus": 10,
     "demolish_refund_ratio": 0.5
   }
 }

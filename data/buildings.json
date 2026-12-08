@@ -2,7 +2,7 @@
   "buildings": {
     "shelf": {
       "tile_id": 1,
-      "name": "Storage Shelf",
+      "name": "存储货架",
       "cost": 40,
       "walkable": false,
       "demolishable": true,
@@ -11,38 +11,42 @@
     },
     "pick_station": {
       "tile_id": 2,
-      "name": "Pick Station",
+      "name": "拣货打包站",
       "cost": 80,
       "walkable": true,
       "demolishable": true,
-      "capacity": 0,
+      "capacity": 3,
+      "pack_duration": 2.2,
       "color": "#7c3aed"
     },
     "charger": {
       "tile_id": 3,
-      "name": "Charging Pad",
+      "name": "充电桩",
       "cost": 60,
       "walkable": true,
       "demolishable": true,
-      "capacity": 0,
+      "capacity": 1,
       "color": "#059669"
     },
     "inbound": {
       "tile_id": 4,
-      "name": "Inbound Dock",
+      "name": "入库码头",
       "cost": 0,
       "walkable": true,
       "demolishable": false,
-      "capacity": 0,
+      "capacity": 4,
+      "replenish_interval": 2.8,
+      "service_duration": 0.55,
       "color": "#0284c7"
     },
     "outbound": {
       "tile_id": 5,
-      "name": "Outbound Dock",
+      "name": "出库码头",
       "cost": 0,
       "walkable": true,
       "demolishable": false,
-      "capacity": 0,
+      "capacity": 1,
+      "service_duration": 0.70,
       "color": "#d97706"
     }
   }

@@ -172,7 +172,7 @@ static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Arr
 		var src_b: Dictionary = raw.get(bkey, {}) if typeof(raw.get(bkey)) == TYPE_DICTIONARY else {}
 		if src_b.is_empty():
 			warnings.append("Building '%s' missing; using default." % str(bkey))
-		out[bkey] = {
+		var item := {
 			"tile_id": int(src_b.get("tile_id", def_b["tile_id"])),
 			"name": str(src_b.get("name", def_b["name"])),
 			"cost": _valid_int(src_b, "cost", int(def_b["cost"]), 0, 100000, warnings),
@@ -181,6 +181,13 @@ static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Arr
 			"capacity": _valid_int(src_b, "capacity", int(def_b["capacity"]), 0, 64, warnings),
 			"color": str(src_b.get("color", def_b.get("color", "#334e68"))),
 		}
+		if def_b.has("pack_duration") or src_b.has("pack_duration"):
+			item["pack_duration"] = _valid_float(src_b, "pack_duration", float(def_b.get("pack_duration", 2.2)), 0.2, 60.0, warnings)
+		if def_b.has("replenish_interval") or src_b.has("replenish_interval"):
+			item["replenish_interval"] = _valid_float(src_b, "replenish_interval", float(def_b.get("replenish_interval", 2.8)), 0.3, 60.0, warnings)
+		if def_b.has("service_duration") or src_b.has("service_duration"):
+			item["service_duration"] = _valid_float(src_b, "service_duration", float(def_b.get("service_duration", 0.6)), 0.1, 30.0, warnings)
+		out[bkey] = item
 	return out
 
 
@@ -307,10 +314,10 @@ static func build_default_config() -> Dictionary:
 		},
 		"buildings": {
 			"shelf": {"tile_id": 1, "name": "Storage Shelf", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},
-			"pick_station": {"tile_id": 2, "name": "Pick Station", "cost": 80, "walkable": true, "demolishable": true, "capacity": 0, "color": "#7c3aed"},
-			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 0, "color": "#059669"},
-			"inbound": {"tile_id": 4, "name": "Inbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 0, "color": "#0284c7"},
-			"outbound": {"tile_id": 5, "name": "Outbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 0, "color": "#d97706"},
+			"pick_station": {"tile_id": 2, "name": "Pick Station", "cost": 80, "walkable": true, "demolishable": true, "capacity": 3, "pack_duration": 2.2, "color": "#7c3aed"},
+			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 1, "color": "#059669"},
+			"inbound": {"tile_id": 4, "name": "Inbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 4, "replenish_interval": 2.8, "service_duration": 0.55, "color": "#0284c7"},
+			"outbound": {"tile_id": 5, "name": "Outbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 1, "service_duration": 0.70, "color": "#d97706"},
 		},
 		"agv": {
 			"id": "standard",

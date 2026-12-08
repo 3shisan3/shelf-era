@@ -1,6 +1,6 @@
 # 许可清单（LICENSES）
 
-本项目原创代码采用 **MIT** 许可证（见仓库根目录 `LICENSE`）；第三方视觉与音效素材全部源自三轨共享素材库 `E:\Dev\Assets\`，均为白名单 **CC0 1.0** 公共领域奉献，已 vendor 复制至本项目 `assets/` 随仓库发布，无外部 CDN 或运行时外链。
+本项目原创代码采用 **MIT** 许可证（见仓库根目录 `LICENSE`）；第三方视觉、音效与字体素材全部源自三轨共享素材库 `E:\Dev\Assets\`，均为白名单 **CC0 1.0** 或 **SIL OFL 1.1** 许可，已 vendor 复制（字体经字形子集化）至本项目 `assets/` 随仓库发布，无外部 CDN 或运行时外链。
 
 ## 代码与引擎
 
@@ -18,6 +18,7 @@
 | `kenney-ui-pack` | Kenney UI Pack | Kenney | https://kenney.nl/assets/ui-pack | CC0 | 否 | HUD 面板、按钮、进度条与方向箭头 |
 | `kenney-game-icons` | Kenney Game Icons | Kenney | https://kenney.nl/assets/game-icons | CC0 | 否 | HUD 状态栏、倍速/暂停/静音/折叠/重开图标 |
 | `kenney-interface-sounds` | Kenney Interface Sounds | Kenney | https://kenney.nl/assets/interface-sounds | CC0 | 否 | 建造、拆除、买车、交单、超时、报错、点击与结束音效 |
+| `noto-sans-sc-medium` | Noto Sans SC Medium | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL | 是 | 简体中文 UI 内嵌子集字体（保留 SIL OFL 1.1 许可声明 `assets/fonts/OFL.txt`） |
 
 ## 第三方文件逐项清单
 
@@ -38,6 +39,7 @@
 | `assets/sprites/crate_elec.png` | `kenney-sokoban` / `PNG/Retina/Crates/crate_04.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 | `assets/sprites/crate_pack.png` | `kenney-sokoban` / `PNG/Retina/Crates/crate_02.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 | `assets/sprites/crate_part.png` | `kenney-sokoban` / `PNG/Retina/Crates/crate_05.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
+| `assets/sprites/crate_med.png` | `kenney-sokoban` / `PNG/Retina/Crates/crate_03.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 | `assets/sprites/icon_coin.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_11.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 | `assets/sprites/dock_inbound.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_05.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/dock_outbound.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_06.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
@@ -91,9 +93,16 @@
 | `assets/audio/sfx_toggle.ogg` | `kenney-interface-sounds` / `Audio/switch_002.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_gameover.ogg` | `kenney-interface-sounds` / `Audio/minimize_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 
+### 字体（`assets/fonts/`）
+
+| 文件 | 来源 Pack 与说明 | 作者 | 来源 URL | 许可证 |
+|---|---|---|---|---|
+| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 343 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
+| `assets/fonts/OFL.txt` | SIL Open Font License 1.1 全文声明 | SIL International / Google Fonts | https://github.com/google/fonts/raw/main/ofl/notosanssc/OFL.txt | OFL |
+
 ## 发布前检查
 
-- [x] 每项代码与 55 个第三方素材文件均可追溯作者、来源 URL 与许可证
-- [x] 全部第三方素材均为白名单 CC0 1.0 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
-- [x] `LICENSE`（MIT）随仓库提交
+- [x] 每项代码与 58 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
+- [x] 全部第三方素材均为白名单 CC0 1.0 / SIL OFL 1.1 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
+- [x] `LICENSE`（MIT）与 `assets/fonts/OFL.txt`（SIL OFL 1.1）随仓库提交
 - [x] 无外部 CDN 与运行时外链
