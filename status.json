@@ -5,15 +5,15 @@
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
   "phase": "M0",
-  "milestone": "立项骨架已建，Pages 200",
+  "milestone": "已完成 M0-1（网格场景/镜头/建造拆除）与 M0-2（AGV A* 寻路与订单结算闭环），M0 剩余 3 条",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
   "deploy_status": "ok",
-  "next_step": "按 PLAN.md 完成 M0 的第 1 条交付物",
+  "next_step": "实现 M0-3：完善基础 HUD（倍速切换 1x/2x、悬停成本与原因提示、可折叠订单卡片与暂停遮罩）",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 0,
+  "shifts": 1,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-08T08:42:57+08:00"
+  "updated_at": "2026-12-08T08:51:00+08:00"
 }

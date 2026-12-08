@@ -13,7 +13,7 @@
 - [x] headless 可运行：`& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300` 退出码 0，无脚本 ERROR
 - [x] Web 导出成功：导出到 `docs/index.html` + `docs/index.wasm` + `docs/index.pck`，无报错
 - [x] Playwright 冒烟 0 报错：本地 HTTP + 无头 Chromium 打开导出页，0 console error / 0 pageerror / 0 failed request，截图 > 20KB 且画面非空白
-- [ ] 线上 200：`https://3shisan3.github.io/shelf-era/` 返回 HTTP 200 且内容为本次最新导出
+- [x] 线上 200：`https://3shisan3.github.io/shelf-era/` 返回 HTTP 200 且内容为本次最新导出
 
 ## 架构与性能约束
 
