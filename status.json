@@ -4,16 +4,16 @@
   "lane": "C",
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
-  "phase": "M1",
-  "milestone": "M1 已完成 4/8 条（M1-1 多 SKU 货架储位、M1-2 拣货站并发打包流程、M1-3 多码头周期补货与防死锁排队、M1-8 简体中文化与 OFL 字体子集化）",
+  "phase": "M2",
+  "milestone": "M1 全部 8/8 条已完成（本班交付 M1-4 智能任务调度与路径避让、M1-5 充电桩与 AGV 电量系统、M1-6 金币经济与运营账本、M1-7 运营统计与通道热力视图），转入 M2",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
   "deploy_status": "ok",
-  "next_step": "实现 M1-4 与 M1-5：智能任务调度器与路径避让、充电桩与 AGV 电量系统",
+  "next_step": "实现 M2-1 与 M2-2：定向传送带与自动分拣口、3 种 JSON 驱动多类型机器人",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 3,
+  "shifts": 4,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-09T03:37:30+08:00"
+  "updated_at": "2026-12-09T18:37:30+08:00"
 }
