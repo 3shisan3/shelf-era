@@ -124,7 +124,8 @@ def main() -> int:
                 page.mouse.click(build_x, build_y)
                 page.wait_for_timeout(300)
 
-                # 2. Buy a new AGV (B), switch to 2x speed (F), collapse & re-expand orders (O)
+                # 2. Buy a new AGV (B), switch to 2x speed (F), collapse & re-expand orders (O),
+                #    toggle Operations & Ledger panel (T) and Corridor Traffic Heatmap (H)
                 page.keyboard.press("KeyB")
                 page.wait_for_timeout(250)
                 page.keyboard.press("KeyF")
@@ -132,6 +133,10 @@ def main() -> int:
                 page.keyboard.press("KeyO")
                 page.wait_for_timeout(250)
                 page.keyboard.press("KeyO")
+                page.wait_for_timeout(250)
+                page.keyboard.press("KeyT")
+                page.wait_for_timeout(250)
+                page.keyboard.press("KeyH")
                 page.wait_for_timeout(250)
 
                 # 3. Test Pause overlay (Space) and optionally capture it, then Resume

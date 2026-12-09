@@ -11,6 +11,8 @@ const SFX_FILES := {
 	"click": "res://assets/audio/sfx_click.ogg",
 	"toggle": "res://assets/audio/sfx_toggle.ogg",
 	"gameover": "res://assets/audio/sfx_gameover.ogg",
+	"charge": "res://assets/audio/sfx_charge.ogg",
+	"low_battery": "res://assets/audio/sfx_low_battery.ogg",
 }
 
 const POOL_SIZE := 6

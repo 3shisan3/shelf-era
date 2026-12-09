@@ -26,11 +26,34 @@ var orders: Array[Dictionary] = []
 var pick_stations: Dictionary = {}   # Vector2i -> Dictionary
 var inbound_docks: Dictionary = {}   # Vector2i -> Dictionary
 var outbound_docks: Dictionary = {}  # Vector2i -> Dictionary
+var chargers: Dictionary = {}        # Vector2i -> Dictionary (M1-5)
 var float_texts: Array[Dictionary] = []
 var events: Array[String] = []
+var alerts: Array[String] = []
 
 var max_dock_queue_seen: int = 0
 var dock_queue_switches: int = 0
+var scheduler_dispatches: int = 0
+var urgent_dispatches: int = 0
+var avoidance_yields: int = 0
+var avoidance_repaths: int = 0
+var avoidance_sidesteps: int = 0
+var charges_completed_total: int = 0
+var battery_depleted_alerts: int = 0
+
+# M1-6: Gold economy & operating ledger
+var ledger: Dictionary = {}
+var ledger_entries: Array[Dictionary] = []
+var upkeep_timer: float = 30.0
+var upkeep_cycles_paid: int = 0
+
+# M1-7: Operations analytics & flat traffic heatmap
+var cell_traffic: PackedFloat32Array = PackedFloat32Array()
+var max_cell_traffic: float = 1.0
+var agv_busy_time: float = 0.0
+var agv_total_time: float = 0.0
+var shelf_picks_total: int = 0
+var completed_order_times: Array[float] = []
 
 var _next_agv_id: int = 1
 var _next_order_id: int = 1
@@ -90,6 +113,31 @@ func reset() -> void:
 	total_earned = 0
 	max_dock_queue_seen = 0
 	dock_queue_switches = 0
+	scheduler_dispatches = 0
+	urgent_dispatches = 0
+	avoidance_yields = 0
+	avoidance_repaths = 0
+	avoidance_sidesteps = 0
+	charges_completed_total = 0
+	battery_depleted_alerts = 0
+	ledger = {
+		"order_income": 0,
+		"demolish_refund": 0,
+		"build_expense": 0,
+		"agv_expense": 0,
+		"upkeep_expense": 0,
+		"penalty_expense": 0,
+	}
+	ledger_entries.clear()
+	upkeep_timer = float(econ_cfg.get("upkeep_interval_sec", 30.0))
+	upkeep_cycles_paid = 0
+	cell_traffic.resize(w * h)
+	cell_traffic.fill(0.0)
+	max_cell_traffic = 1.0
+	agv_busy_time = 0.0
+	agv_total_time = 0.0
+	shelf_picks_total = 0
+	completed_order_times.clear()
 
 	game_over = false
 	game_over_reason = ""
@@ -102,8 +150,10 @@ func reset() -> void:
 	pick_stations.clear()
 	inbound_docks.clear()
 	outbound_docks.clear()
+	chargers.clear()
 	float_texts.clear()
 	events.clear()
+	alerts.clear()
 	_next_agv_id = 1
 	_next_order_id = 1
 	_rng.seed = 20261208
@@ -158,6 +208,15 @@ func _register_outbound_dock(cell: Vector2i) -> void:
 	}
 
 
+func _register_charger(cell: Vector2i) -> void:
+	chargers[cell] = {
+		"cell": cell,
+		"active_agv_id": -1,
+		"reserved_agv_id": -1,
+		"total_charges": 0,
+	}
+
+
 func _apply_initial_layout() -> void:
 	var layout: Dictionary = config.get("initial_layout", {})
 	var ib_idx := 0
@@ -189,21 +248,24 @@ func _apply_initial_layout() -> void:
 		_register_pick_station(cell)
 
 	for pt in layout.get("chargers", []):
-		grid.set_tile(Vector2i(int(pt[0]), int(pt[1])), WarehouseGrid.TileType.CHARGER)
+		var cell := Vector2i(int(pt[0]), int(pt[1]))
+		grid.set_tile(cell, WarehouseGrid.TileType.CHARGER)
+		_register_charger(cell)
 
 	for pt in layout.get("starter_agvs", []):
 		_spawn_agv_at(Vector2i(int(pt[0]), int(pt[1])))
 
 
 func _spawn_agv_at(cell: Vector2i) -> Dictionary:
+	var bmax := get_agv_battery_max()
 	var agv := {
 		"id": _next_agv_id,
 		"grid_pos": cell,
 		"world_pos": grid.cell_to_world(cell),
 		"heading": 0.0,
 		"facing_x": 1.0,
-		"state": "idle",
-		"task_type": "", # "", "order_to_pick", "order_to_outbound", "restock"
+		"state": "idle", # idle, to_pickup, picking, to_dropoff, dropping, waiting_dock, to_charger, charging, sidestep
+		"task_type": "", # "", "order_to_pick", "order_to_outbound", "restock", "charge"
 		"path": _make_empty_path(),
 		"path_index": 0,
 		"order_id": -1,
@@ -220,6 +282,20 @@ func _spawn_agv_at(cell: Vector2i) -> Dictionary:
 		"timer_max": 0.5,
 		"is_restock": false,
 		"restock_sku": "",
+		# M1-4: Avoidance & smart dispatch state
+		"reserved_cell": Vector2i(-1, -1),
+		"yielding": false,
+		"yield_timer": 0.0,
+		"repath_cooldown": 0.0,
+		"avoidance_bypass_timer": 0.0,
+		"dispatch_tag": "",
+		"priority": 10.0,
+		# M1-5: Battery & charger state
+		"battery": bmax,
+		"battery_max": bmax,
+		"charger_cell": Vector2i(-1, -1),
+		"battery_depleted_alerted": false,
+		"no_charger_alert_cooldown": 0.0,
 	}
 	_next_agv_id += 1
 	agvs.append(agv)
@@ -268,6 +344,145 @@ func get_agv_max_count() -> int:
 	return int(agv_cfg.get("max_count", 24))
 
 
+func get_agv_battery_max() -> float:
+	var agv_cfg: Dictionary = config.get("agv", {})
+	return float(agv_cfg.get("battery_max", 100.0))
+
+
+func get_low_battery_threshold() -> float:
+	var agv_cfg: Dictionary = config.get("agv", {})
+	return float(agv_cfg.get("low_battery_threshold", 28.0))
+
+
+func get_resume_battery_threshold() -> float:
+	var agv_cfg: Dictionary = config.get("agv", {})
+	return float(agv_cfg.get("resume_battery_threshold", 95.0))
+
+
+func get_charger_rate() -> float:
+	return float(get_building_cfg("charger").get("charge_rate_per_sec", 22.0))
+
+
+func get_scheduler_cfg() -> Dictionary:
+	return config.get("scheduler", {})
+
+
+func get_upkeep_interval() -> float:
+	return float(config.get("economy", {}).get("upkeep_interval_sec", 30.0))
+
+
+func get_bankruptcy_line() -> int:
+	return int(config.get("economy", {}).get("bankruptcy_line", 0))
+
+
+func get_projected_upkeep() -> int:
+	var econ_cfg: Dictionary = config.get("economy", {})
+	var base_cost := int(econ_cfg.get("facility_upkeep_base", 10))
+	var agv_cost := int(econ_cfg.get("agv_upkeep_per_unit", 6)) * agvs.size()
+	var build_cnt := grid.shelf_stock.size() + pick_stations.size() + chargers.size()
+	var build_cost := int(econ_cfg.get("building_upkeep_per_unit", 1)) * build_cnt
+	return base_cost + agv_cost + build_cost
+
+
+func _record_ledger(category: String, signed_amount: int, label: String) -> void:
+	var mag := absi(signed_amount)
+	ledger[category] = int(ledger.get(category, 0)) + mag
+	ledger_entries.append({
+		"time": elapsed_time,
+		"category": category,
+		"amount": signed_amount,
+		"label": label,
+	})
+	if ledger_entries.size() > 12:
+		ledger_entries.remove_at(0)
+
+
+func get_ledger_net_profit() -> int:
+	var income := int(ledger.get("order_income", 0)) + int(ledger.get("demolish_refund", 0))
+	var expense := int(ledger.get("build_expense", 0)) + int(ledger.get("agv_expense", 0)) + int(ledger.get("upkeep_expense", 0)) + int(ledger.get("penalty_expense", 0))
+	return income - expense
+
+
+func get_cell_traffic(cell: Vector2i) -> float:
+	if not grid.in_bounds(cell):
+		return 0.0
+	var idx := cell.y * grid.width + cell.x
+	if idx < 0 or idx >= cell_traffic.size():
+		return 0.0
+	return cell_traffic[idx]
+
+
+func get_analytics_summary() -> Dictionary:
+	# Rolling 60s orders/min if elapsed >= 60s, else extrapolated from elapsed time (clamped min 10s window)
+	var opm := 0.0
+	if elapsed_time >= 60.0:
+		var cutoff := elapsed_time - 60.0
+		var recent := 0
+		for t in completed_order_times:
+			if t >= cutoff:
+				recent += 1
+		opm = float(recent)
+	elif elapsed_time > 1.0:
+		opm = float(completed_orders) / (maxf(elapsed_time, 10.0) / 60.0)
+
+	var util_pct := 0.0
+	if agv_total_time > 0.01:
+		util_pct = clampf((agv_busy_time / agv_total_time) * 100.0, 0.0, 100.0)
+
+	var inv := get_total_inventory_summary()
+	var shelf_cap_total := maxf(1.0, float(inv["capacity"]))
+	var turnover := float(shelf_picks_total) / shelf_cap_total
+
+	return {
+		"orders_per_min": opm,
+		"agv_utilization_pct": util_pct,
+		"shelf_turnover": turnover,
+		"shelf_picks_total": shelf_picks_total,
+		"projected_upkeep": get_projected_upkeep(),
+		"upkeep_countdown": maxf(0.0, upkeep_timer),
+		"upkeep_cycles_paid": upkeep_cycles_paid,
+		"net_profit": get_ledger_net_profit(),
+		"ledger": ledger.duplicate(),
+		"recent_entries": ledger_entries.duplicate(),
+		"avoidance_yields": avoidance_yields,
+		"avoidance_repaths": avoidance_repaths,
+		"charges_completed": charges_completed_total,
+		"max_cell_traffic": max_cell_traffic,
+	}
+
+
+func get_fleet_battery_summary() -> Dictionary:
+	if agvs.is_empty():
+		return {"avg_pct": 100, "min_pct": 100, "charging_count": 0, "low_count": 0, "depleted_count": 0}
+	var sum_pct := 0.0
+	var min_pct := 100.0
+	var charging_n := 0
+	var low_n := 0
+	var depleted_n := 0
+	var low_th := get_low_battery_threshold()
+	for agv in agvs:
+		var bmax := maxf(1.0, float(agv.get("battery_max", 100.0)))
+		var bat := clampf(float(agv.get("battery", bmax)), 0.0, bmax)
+		var pct := (bat / bmax) * 100.0
+		sum_pct += pct
+		if pct < min_pct:
+			min_pct = pct
+		if str(agv["state"]) == "charging":
+			charging_n += 1
+		if bat <= 0.01:
+			depleted_n += 1
+			low_n += 1
+		elif bat <= low_th:
+			low_n += 1
+	return {
+		"avg_pct": int(round(sum_pct / float(agvs.size()))),
+		"min_pct": int(round(min_pct)),
+		"charging_count": charging_n,
+		"low_count": low_n,
+		"depleted_count": depleted_n,
+	}
+
+
 func get_sku_list() -> Array[Dictionary]:
 	return _sku_list
 
@@ -288,6 +503,14 @@ func drain_events() -> Array[String]:
 	for ev in events:
 		copy.append(ev)
 	events.clear()
+	return copy
+
+
+func drain_alerts() -> Array[String]:
+	var copy: Array[String] = []
+	for al in alerts:
+		copy.append(al)
+	alerts.clear()
 	return copy
 
 
@@ -383,7 +606,18 @@ func get_cell_summary(cell: Vector2i) -> Dictionary:
 			refund = get_demolish_refund(cell)
 		WarehouseGrid.TileType.CHARGER:
 			title = str(get_building_cfg("charger").get("name", "充电桩"))
-			detail = "AGV 补能维护泊位"
+			var ch: Dictionary = chargers.get(cell, {})
+			var active_id := int(ch.get("active_agv_id", -1))
+			var res_id := int(ch.get("reserved_agv_id", -1))
+			var total_c := int(ch.get("total_charges", 0))
+			if active_id != -1:
+				var a := _find_agv_by_id(active_id)
+				var pct := int(round(float(a.get("battery", 0.0)) / maxf(1.0, float(a.get("battery_max", 100.0))) * 100.0)) if not a.is_empty() else 0
+				detail = "充电中 AGV #%d (%d%%) · 速率 %.0f/秒 · 累计 %d 次" % [active_id, pct, get_charger_rate(), total_c]
+			elif res_id != -1:
+				detail = "已预约 AGV #%d 前往补能 · 累计 %d 次" % [res_id, total_c]
+			else:
+				detail = "空闲 · 速率 %.0f/秒 · 累计补能 %d 次" % [get_charger_rate(), total_c]
 			demolishable = true
 			refund = get_demolish_refund(cell)
 		WarehouseGrid.TileType.INBOUND:
@@ -408,6 +642,21 @@ func get_cell_summary(cell: Vector2i) -> Dictionary:
 				q.size(),
 				int(dock.get("dispatched_count", 0)),
 			]
+	# Append live AGV info if an AGV is currently on this cell
+	for agv in agvs:
+		if agv["grid_pos"] == cell:
+			var pct := int(round(float(agv.get("battery", 100.0)) / maxf(1.0, float(agv.get("battery_max", 100.0))) * 100.0))
+			var tag := str(agv.get("dispatch_tag", ""))
+			if bool(agv.get("yielding", false)):
+				tag = "让行中"
+			elif str(agv["state"]) == "charging":
+				tag = "充电中"
+			elif float(agv.get("battery", 100.0)) <= 0.01:
+				tag = "电量耗尽降速"
+			var tag_txt := " [%s]" % tag if tag != "" else ""
+			detail += " | AGV #%d 电量 %d%%%s" % [int(agv["id"]), pct, tag_txt]
+			break
+
 	return {
 		"valid": true,
 		"tile_id": tile_id,
@@ -470,9 +719,12 @@ func try_build(cell: Vector2i, building_key: String) -> Dictionary:
 	var cost := int(bcfg.get("cost", 0))
 	var tile_id := int(bcfg.get("tile_id", WarehouseGrid.TileType.SHELF))
 	gold -= cost
+	_record_ledger("build_expense", -cost, "建造%s" % str(bcfg.get("name", building_key)))
 	grid.set_tile(cell, tile_id)
 	if tile_id == WarehouseGrid.TileType.PICK_STATION:
 		_register_pick_station(cell)
+	elif tile_id == WarehouseGrid.TileType.CHARGER:
+		_register_charger(cell)
 	_add_float_text(grid.cell_to_world(cell), "-%dG" % cost, Color(0.98, 0.75, 0.25))
 	_repath_affected_agvs()
 	_dispatch_tasks()
@@ -512,6 +764,11 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 					orders[oidx]["pick_station"] = Vector2i(-1, -1)
 					orders[oidx]["pack_progress"] = 0.0
 			pick_stations.erase(cell)
+	elif tile_id == WarehouseGrid.TileType.CHARGER:
+		for agv in agvs:
+			if agv["charger_cell"] == cell:
+				_abort_agv_task(agv)
+		chargers.erase(cell)
 
 	var bkey := _tile_id_to_building_key(tile_id)
 	var cost := get_building_cost(bkey)
@@ -520,6 +777,7 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 	var refund := int(round(float(cost) * ratio))
 	grid.set_tile(cell, WarehouseGrid.TileType.FLOOR)
 	gold += refund
+	_record_ledger("demolish_refund", refund, "拆除返还")
 	_add_float_text(grid.cell_to_world(cell), "+%dG" % refund, Color(0.45, 0.92, 0.6))
 	return {"ok": true, "reason": "", "refund": refund}
 
@@ -546,6 +804,7 @@ func try_buy_agv() -> Dictionary:
 				break
 
 	gold -= cost
+	_record_ledger("agv_expense", -cost, "购入 AGV")
 	_spawn_agv_at(spawn_cell)
 	_add_float_text(grid.cell_to_world(spawn_cell), "AGV -%dG" % cost, Color(0.38, 0.85, 0.98))
 	_dispatch_tasks()
@@ -561,6 +820,7 @@ func step(delta: float) -> void:
 	elapsed_time += dt
 
 	_update_docks(dt)
+	_prune_chargers()
 	_update_pick_stations(dt)
 	_update_orders(dt)
 	if game_over:
@@ -568,7 +828,35 @@ func step(delta: float) -> void:
 
 	_dispatch_tasks()
 	_update_agvs(dt)
+	_update_upkeep(dt)
+	_update_traffic_heatmap(dt)
 	_check_fail_conditions()
+
+
+func _update_upkeep(dt: float) -> void:
+	upkeep_timer -= dt
+	if upkeep_timer <= 0.0:
+		var interval := maxf(5.0, get_upkeep_interval())
+		upkeep_timer += interval
+		var upkeep := get_projected_upkeep()
+		if upkeep > 0:
+			gold -= upkeep
+			upkeep_cycles_paid += 1
+			_record_ledger("upkeep_expense", -upkeep, "周期维护（场地+%d车）" % agvs.size())
+			_add_float_text(grid.get_world_size() * 0.5, "维护 -%dG" % upkeep, Color(0.98, 0.64, 0.34))
+
+
+func _update_traffic_heatmap(dt: float) -> void:
+	if cell_traffic.is_empty():
+		return
+	var decay := maxf(0.0, 1.0 - dt * 0.012)
+	var peak := 1.0
+	for i in range(cell_traffic.size()):
+		var v := cell_traffic[i] * decay
+		cell_traffic[i] = v
+		if v > peak:
+			peak = v
+	max_cell_traffic = peak
 
 
 # --- M1-3: Multi-Dock Periodic Replenishment & Deadlock-Free Queue Management ---
@@ -870,6 +1158,7 @@ func _handle_order_timeout(order_id: int, penalty: int) -> void:
 
 	timeouts += 1
 	gold -= penalty
+	_record_ledger("penalty_expense", -penalty, "订单 #%d 超时罚款" % order_id)
 	events.append("timeout")
 
 	var outbounds := grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)
@@ -885,42 +1174,217 @@ func _handle_order_timeout(order_id: int, penalty: int) -> void:
 	_check_fail_conditions()
 
 
-# --- Unified Dispatcher (M1-1 Restock + M1-2 Pick Station Workflow + M1-3 Multi-Dock Balancing) ---
+# --- M1-5: Charger Management Helpers ---
+
+func _prune_chargers() -> void:
+	for cell_var in chargers.keys():
+		var cell: Vector2i = cell_var
+		var ch: Dictionary = chargers[cell]
+		var active_id := int(ch.get("active_agv_id", -1))
+		if active_id != -1:
+			var a := _find_agv_by_id(active_id)
+			if a.is_empty() or a["charger_cell"] != cell or str(a["state"]) != "charging":
+				ch["active_agv_id"] = -1
+		var res_id := int(ch.get("reserved_agv_id", -1))
+		if res_id != -1:
+			var ra := _find_agv_by_id(res_id)
+			if ra.is_empty() or ra["charger_cell"] != cell or str(ra["state"]) != "to_charger":
+				ch["reserved_agv_id"] = -1
+
+
+func _release_charger_claim(agv: Dictionary) -> void:
+	var aid := int(agv["id"])
+	for ch_var in chargers.values():
+		var ch: Dictionary = ch_var
+		if int(ch.get("active_agv_id", -1)) == aid:
+			ch["active_agv_id"] = -1
+		if int(ch.get("reserved_agv_id", -1)) == aid:
+			ch["reserved_agv_id"] = -1
+	agv["charger_cell"] = Vector2i(-1, -1)
+
+
+func _find_best_free_charger(from_cell: Vector2i) -> Dictionary:
+	var best_cell := Vector2i(-1, -1)
+	var best_path: Array[Vector2i] = []
+	for cell_var in chargers.keys():
+		var cell: Vector2i = cell_var
+		var ch: Dictionary = chargers[cell]
+		if int(ch.get("active_agv_id", -1)) != -1 or int(ch.get("reserved_agv_id", -1)) != -1:
+			continue
+		var p := grid.find_path(from_cell, cell)
+		if p.size() > 0 and (best_path.is_empty() or p.size() < best_path.size()):
+			best_path = p
+			best_cell = cell
+	return {"cell": best_cell, "path": best_path}
+
+
+# --- M1-4 Smart Task Scheduler (Distance + Urgency Utility) & M1-5 Low-Battery Auto-Charge ---
+
+func _compute_order_urgency(order: Dictionary, sched_cfg: Dictionary) -> Dictionary:
+	var dl := maxf(1.0, float(order.get("deadline", 30.0)))
+	var t_left := maxf(0.0, float(order.get("time_left", dl)))
+	var ratio := clampf(1.0 - t_left / dl, 0.0, 1.0)
+	var urgent_th := float(sched_cfg.get("urgent_threshold_sec", 12.0))
+	var urgency_w := float(sched_cfg.get("urgency_weight", 22.0))
+	var urgent_bonus := float(sched_cfg.get("urgent_bonus", 16.0))
+	var is_urgent := t_left <= urgent_th or ratio >= 0.70
+	var score := ratio * urgency_w + (urgent_bonus if is_urgent else 0.0)
+	return {"score": score, "ratio": ratio, "urgent": is_urgent}
+
 
 func _dispatch_tasks() -> void:
-	# Priority 1: Deliver already-packed parcels from Pick Station -> Outbound Dock
-	var packed_candidates: Array[Dictionary] = []
-	for ps_cell_var in pick_stations.keys():
-		var ps_cell: Vector2i = ps_cell_var
-		var st: Dictionary = pick_stations[ps_cell]
-		for job in st["jobs"]:
-			if str(job["status"]) == "packed" and int(job["pickup_agv_id"]) == -1:
-				var oidx := _find_order_index(int(job["order_id"]))
-				if oidx != -1:
-					packed_candidates.append({
-						"ps_cell": ps_cell,
-						"job": job,
-						"order": orders[oidx],
-						"time_left": float(orders[oidx]["time_left"]),
-					})
-	packed_candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["time_left"]) < float(b["time_left"]))
+	var sched_cfg := get_scheduler_cfg()
+	var dist_w := float(sched_cfg.get("distance_weight", 1.0))
+	var packed_bonus := float(sched_cfg.get("packed_priority_bonus", 18.0))
+	var restock_base := float(sched_cfg.get("restock_base_priority", 6.0))
+	var low_bat_th := get_low_battery_threshold()
 
-	for cand in packed_candidates:
-		var ps_cell: Vector2i = cand["ps_cell"]
-		var job: Dictionary = cand["job"]
-		var order: Dictionary = cand["order"]
-		var best_agv_idx := -1
-		var best_path: Array[Vector2i] = []
-		for i in range(agvs.size()):
-			var agv: Dictionary = agvs[i]
-			if str(agv["state"]) != "idle":
+	# Step 0 (M1-5): Auto-dispatch low-battery idle AGVs to nearest free charger
+	var available_agv_indices: Array[int] = []
+	for i in range(agvs.size()):
+		var agv: Dictionary = agvs[i]
+		if str(agv["state"]) != "idle":
+			continue
+		var bat := float(agv.get("battery", 100.0))
+		if bat <= low_bat_th:
+			var ch_info := _find_best_free_charger(agv["grid_pos"])
+			var c_cell: Vector2i = ch_info["cell"]
+			var c_path: Array[Vector2i] = ch_info["path"]
+			if c_cell != Vector2i(-1, -1) and c_path.size() > 0:
+				chargers[c_cell]["reserved_agv_id"] = int(agv["id"])
+				agv["state"] = "to_charger"
+				agv["task_type"] = "charge"
+				agv["charger_cell"] = c_cell
+				agv["target_cell"] = c_cell
+				agv["path"] = c_path
+				agv["path_index"] = 1 if c_path.size() > 1 else 0
+				agv["dispatch_tag"] = "充电"
+				agv["priority"] = 260.0 + (low_bat_th - bat) * 3.0
+				scheduler_dispatches += 1
 				continue
-			var p := grid.find_path(agv["grid_pos"], ps_cell)
-			if p.size() > 0 and (best_path.is_empty() or p.size() < best_path.size()):
-				best_path = p
-				best_agv_idx = i
-		if best_agv_idx != -1:
-			var chosen: Dictionary = agvs[best_agv_idx]
+			elif chargers.size() > 0:
+				# Hold low-battery AGV briefly to wait for a busy charger rather than dying mid-route
+				continue
+			else:
+				if bat <= 0.01 and float(agv.get("no_charger_alert_cooldown", 0.0)) <= 0.0:
+					agv["no_charger_alert_cooldown"] = 8.0
+					alerts.append("告警：仓库缺少充电桩，AGV #%d 电量耗尽！" % int(agv["id"]))
+					events.append("low_battery")
+		available_agv_indices.append(i)
+
+	if available_agv_indices.is_empty():
+		return
+
+	var shelf_cap := get_building_capacity("shelf")
+	var inv_summary := get_total_inventory_summary()
+	var stock_ratio := float(inv_summary["stock"]) / maxf(1.0, float(inv_summary["capacity"]))
+	var low_stock_bonus := (1.0 - stock_ratio) * 14.0
+
+	# Step 1 (M1-4): Global utility matching over (idle AGV, task) pairs balancing distance & urgency
+	var guard := 0
+	while available_agv_indices.size() > 0 and guard < 64:
+		guard += 1
+		var best_choice: Dictionary = {}
+		var best_utility := -999999.0
+
+		for idx_pos in range(available_agv_indices.size()):
+			var agv_idx := available_agv_indices[idx_pos]
+			var agv: Dictionary = agvs[agv_idx]
+			var from_cell: Vector2i = agv["grid_pos"]
+
+			# Candidate Type A: Deliver already-packed parcels from Pick Station -> Outbound Dock
+			for ps_cell_var in pick_stations.keys():
+				var ps_cell: Vector2i = ps_cell_var
+				var st: Dictionary = pick_stations[ps_cell]
+				for job in st["jobs"]:
+					if str(job["status"]) != "packed" or int(job["pickup_agv_id"]) != -1:
+						continue
+					var oidx := _find_order_index(int(job["order_id"]))
+					if oidx == -1:
+						continue
+					var p := grid.find_path(from_cell, ps_cell)
+					if p.is_empty():
+						continue
+					var order: Dictionary = orders[oidx]
+					var urg := _compute_order_urgency(order, sched_cfg)
+					var utility := 46.0 + packed_bonus + float(urg["score"]) - float(p.size()) * dist_w
+					if utility > best_utility:
+						best_utility = utility
+						best_choice = {
+							"kind": "order_to_outbound",
+							"agv_idx": agv_idx,
+							"idx_pos": idx_pos,
+							"ps_cell": ps_cell,
+							"job": job,
+							"order": order,
+							"path": p,
+							"urgent": bool(urg["urgent"]),
+							"urgency_score": float(urg["score"]),
+						}
+
+			# Candidate Type B: Pending orders (Shelf or Inbound fallback -> Pick Station)
+			for order in orders:
+				if str(order["state"]) != "pending":
+					continue
+				var sku := str(order["sku"])
+				var pickup_info := _find_pickup_for_sku(from_cell, sku)
+				var p: Array[Vector2i] = pickup_info["path"]
+				if p.is_empty():
+					continue
+				var ps_info := _find_best_pick_station(pickup_info["target"])
+				if ps_info["cell"] == Vector2i(-1, -1):
+					continue
+				var urg := _compute_order_urgency(order, sched_cfg)
+				var from_shelf: bool = pickup_info["shelf"] != Vector2i(-1, -1)
+				var travel_cost := float(p.size() + int(ps_info["score"])) * dist_w
+				var shelf_pref := 4.5 if from_shelf else 0.0
+				var utility := 40.0 + float(urg["score"]) + shelf_pref - travel_cost
+				if utility > best_utility:
+					best_utility = utility
+					best_choice = {
+						"kind": "order_to_pick",
+						"agv_idx": agv_idx,
+						"idx_pos": idx_pos,
+						"order": order,
+						"sku": sku,
+						"path": p,
+						"shelf": pickup_info["shelf"],
+						"inbound": pickup_info["inbound"],
+						"target": pickup_info["target"],
+						"ps_cell": ps_info["cell"],
+						"urgent": bool(urg["urgent"]),
+						"urgency_score": float(urg["score"]),
+					}
+
+			# Candidate Type C: Restock shelves from Inbound Dock buffers
+			var plan := _find_restock_plan(from_cell, shelf_cap)
+			if not plan.is_empty():
+				var r_score := float(plan.get("score", 10))
+				var utility := restock_base + low_stock_bonus - r_score * dist_w
+				if utility > best_utility:
+					best_utility = utility
+					best_choice = {
+						"kind": "restock",
+						"agv_idx": agv_idx,
+						"idx_pos": idx_pos,
+						"plan": plan,
+						"urgent": false,
+						"urgency_score": 0.0,
+					}
+
+		if best_choice.is_empty():
+			break
+
+		var chosen_idx := int(best_choice["agv_idx"])
+		var chosen: Dictionary = agvs[chosen_idx]
+		var kind := str(best_choice["kind"])
+		var assigned := false
+
+		if kind == "order_to_outbound":
+			var ps_cell: Vector2i = best_choice["ps_cell"]
+			var job: Dictionary = best_choice["job"]
+			var order: Dictionary = best_choice["order"]
+			var p: Array[Vector2i] = best_choice["path"]
 			job["pickup_agv_id"] = int(chosen["id"])
 			order["state"] = "delivering"
 			order["agv_id"] = int(chosen["id"])
@@ -932,103 +1396,72 @@ func _dispatch_tasks() -> void:
 			chosen["pickup_shelf"] = Vector2i(-1, -1)
 			chosen["dock_cell"] = Vector2i(-1, -1)
 			chosen["target_cell"] = ps_cell
-			chosen["path"] = best_path
-			chosen["path_index"] = 1 if best_path.size() > 1 else 0
-
-	# Priority 2: Assign pending orders (Shelf or Inbound fallback -> Pick Station)
-	var pending_orders: Array[Dictionary] = []
-	for order in orders:
-		if str(order["state"]) == "pending":
-			pending_orders.append(order)
-	pending_orders.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["time_left"]) < float(b["time_left"]))
-
-	for order in pending_orders:
-		var sku := str(order["sku"])
-		var best_agv_idx := -1
-		var best_path: Array[Vector2i] = []
-		var best_shelf := Vector2i(-1, -1)
-		var best_ib := Vector2i(-1, -1)
-		var best_target := Vector2i(-1, -1)
-		var best_ps := Vector2i(-1, -1)
-		var best_score := 999999
-
-		for i in range(agvs.size()):
-			var agv: Dictionary = agvs[i]
-			if str(agv["state"]) != "idle":
-				continue
-			var pickup_info := _find_pickup_for_sku(agv["grid_pos"], sku)
-			var p: Array[Vector2i] = pickup_info["path"]
-			if p.is_empty():
-				continue
-			var ps_info := _find_best_pick_station(pickup_info["target"])
-			if ps_info["cell"] == Vector2i(-1, -1):
-				continue
-			var score := p.size() + int(ps_info["score"])
-			if pickup_info["shelf"] != Vector2i(-1, -1):
-				score -= 4 # Strongly prefer shelf stock over inbound fallback
-			if score < best_score:
-				best_score = score
-				best_agv_idx = i
-				best_path = p
-				best_shelf = pickup_info["shelf"]
-				best_ib = pickup_info["inbound"]
-				best_target = pickup_info["target"]
-				best_ps = ps_info["cell"]
-
-		if best_agv_idx != -1:
-			var chosen: Dictionary = agvs[best_agv_idx]
+			chosen["path"] = p
+			chosen["path_index"] = 1 if p.size() > 1 else 0
+			chosen["dispatch_tag"] = "急发运" if bool(best_choice["urgent"]) else "发运"
+			chosen["priority"] = 240.0 + float(best_choice["urgency_score"])
+			assigned = true
+		elif kind == "order_to_pick":
+			var order: Dictionary = best_choice["order"]
+			var sku := str(best_choice["sku"])
+			var best_shelf: Vector2i = best_choice["shelf"]
+			var best_ib: Vector2i = best_choice["inbound"]
+			var best_ps: Vector2i = best_choice["ps_cell"]
+			var best_path: Array[Vector2i] = best_choice["path"]
+			var ok_res := true
 			if best_shelf != Vector2i(-1, -1):
-				if not grid.reserve_shelf_out(best_shelf, sku):
-					continue
+				ok_res = grid.reserve_shelf_out(best_shelf, sku)
 			elif best_ib != Vector2i(-1, -1):
-				if not _reserve_inbound_out(best_ib, sku):
-					continue
-			pick_stations[best_ps]["reserved_in"] = int(pick_stations[best_ps]["reserved_in"]) + 1
+				ok_res = _reserve_inbound_out(best_ib, sku)
+			if ok_res:
+				pick_stations[best_ps]["reserved_in"] = int(pick_stations[best_ps]["reserved_in"]) + 1
+				order["state"] = "to_pick"
+				order["agv_id"] = int(chosen["id"])
+				order["from_shelf"] = best_shelf != Vector2i(-1, -1)
+				order["pick_station"] = best_ps
+				chosen["state"] = "to_pickup"
+				chosen["task_type"] = "order_to_pick"
+				chosen["is_restock"] = false
+				chosen["order_id"] = int(order["id"])
+				chosen["pickup_shelf"] = best_shelf
+				chosen["dock_cell"] = best_ib
+				chosen["pick_station"] = best_ps
+				chosen["target_cell"] = best_choice["target"]
+				chosen["path"] = best_path
+				chosen["path_index"] = 1 if best_path.size() > 1 else 0
+				chosen["dispatch_tag"] = "急单" if bool(best_choice["urgent"]) else "近距"
+				chosen["priority"] = 210.0 + float(best_choice["urgency_score"])
+				assigned = true
+		elif kind == "restock":
+			var plan: Dictionary = best_choice["plan"]
+			var ib_cell: Vector2i = plan["inbound"]
+			var shelf_cell: Vector2i = plan["shelf"]
+			var sku: String = str(plan["sku"])
+			var ib_path: Array[Vector2i] = plan["path"]
+			if _reserve_inbound_out(ib_cell, sku):
+				if grid.reserve_shelf_in(shelf_cell, shelf_cap):
+					chosen["state"] = "to_pickup"
+					chosen["task_type"] = "restock"
+					chosen["is_restock"] = true
+					chosen["order_id"] = -1
+					chosen["restock_sku"] = sku
+					chosen["pickup_shelf"] = shelf_cell
+					chosen["pick_station"] = Vector2i(-1, -1)
+					chosen["dock_cell"] = ib_cell
+					chosen["target_cell"] = ib_cell
+					chosen["path"] = ib_path
+					chosen["path_index"] = 1 if ib_path.size() > 1 else 0
+					chosen["dispatch_tag"] = "补货"
+					chosen["priority"] = 120.0
+					assigned = true
+				else:
+					_release_inbound_out(ib_cell, sku)
 
-			order["state"] = "to_pick"
-			order["agv_id"] = int(chosen["id"])
-			order["from_shelf"] = best_shelf != Vector2i(-1, -1)
-			order["pick_station"] = best_ps
-			chosen["state"] = "to_pickup"
-			chosen["task_type"] = "order_to_pick"
-			chosen["is_restock"] = false
-			chosen["order_id"] = int(order["id"])
-			chosen["pickup_shelf"] = best_shelf
-			chosen["dock_cell"] = best_ib
-			chosen["pick_station"] = best_ps
-			chosen["target_cell"] = best_target
-			chosen["path"] = best_path
-			chosen["path_index"] = 1 if best_path.size() > 1 else 0
-
-	# Priority 3: Restock shelves from Inbound Dock buffers (M1-1 + M1-3)
-	var shelf_cap := get_building_capacity("shelf")
-	for agv in agvs:
-		if str(agv["state"]) != "idle":
-			continue
-		var plan := _find_restock_plan(agv["grid_pos"], shelf_cap)
-		if plan.is_empty():
-			continue
-		var ib_cell: Vector2i = plan["inbound"]
-		var shelf_cell: Vector2i = plan["shelf"]
-		var sku: String = str(plan["sku"])
-		var ib_path: Array[Vector2i] = plan["path"]
-		if not _reserve_inbound_out(ib_cell, sku):
-			continue
-		if not grid.reserve_shelf_in(shelf_cell, shelf_cap):
-			_release_inbound_out(ib_cell, sku)
-			continue
-
-		agv["state"] = "to_pickup"
-		agv["task_type"] = "restock"
-		agv["is_restock"] = true
-		agv["order_id"] = -1
-		agv["restock_sku"] = sku
-		agv["pickup_shelf"] = shelf_cell
-		agv["pick_station"] = Vector2i(-1, -1)
-		agv["dock_cell"] = ib_cell
-		agv["target_cell"] = ib_cell
-		agv["path"] = ib_path
-		agv["path_index"] = 1 if ib_path.size() > 1 else 0
+		available_agv_indices.remove_at(int(best_choice["idx_pos"]))
+		if assigned:
+			scheduler_dispatches += 1
+			if bool(best_choice["urgent"]):
+				urgent_dispatches += 1
 
 
 func _find_best_pick_station(from_cell: Vector2i) -> Dictionary:
@@ -1157,6 +1590,7 @@ func _find_restock_plan(from_cell: Vector2i, shelf_cap: int) -> Dictionary:
 					"shelf": shelf_cell,
 					"sku": sku,
 					"path": ib_path,
+					"score": score,
 				}
 	return best_plan
 
@@ -1184,23 +1618,232 @@ func _find_best_restock_shelf_for_sku(from_cell: Vector2i, sku: String, shelf_ca
 	return best_cell
 
 
-# --- AGV Movement & Actions ---
+# --- M1-4 Path Avoidance & M1-5 Battery/Charging Movement Loop ---
+
+func _get_agv_priority(agv: Dictionary) -> float:
+	var state := str(agv["state"])
+	var tt := str(agv["task_type"])
+	var base := 10.0
+	if state == "idle" or state == "sidestep":
+		base = 10.0
+	elif tt == "order_to_outbound" and bool(agv.get("carrying_packed", false)):
+		base = 400.0
+	elif tt == "order_to_pick" and str(agv["carrying_sku"]) != "":
+		base = 320.0
+	elif tt == "charge":
+		base = 260.0 + maxf(0.0, 100.0 - float(agv.get("battery", 100.0)))
+	elif tt == "order_to_outbound" or tt == "order_to_pick":
+		base = 220.0
+	elif tt == "restock":
+		base = 120.0
+
+	var oid := int(agv.get("order_id", -1))
+	if oid != -1:
+		var oidx := _find_order_index(oid)
+		if oidx != -1:
+			var urg := _compute_order_urgency(orders[oidx], get_scheduler_cfg())
+			base += float(urg["score"]) * 2.0
+
+	# Deterministic tie-breaker: lower AGV id wins right-of-way
+	return base - float(int(agv["id"])) * 0.001
+
+
+func _is_shared_station_cell(cell: Vector2i, agv: Dictionary) -> bool:
+	if cell != agv["target_cell"]:
+		return false
+	var t := grid.get_tile(cell)
+	return t == WarehouseGrid.TileType.INBOUND or t == WarehouseGrid.TileType.OUTBOUND or t == WarehouseGrid.TileType.PICK_STATION
+
+
+func _find_blocking_agv(agv: Dictionary, step_cell: Vector2i) -> Dictionary:
+	var my_id := int(agv["id"])
+	var shared_dest := _is_shared_station_cell(step_cell, agv)
+	for other in agvs:
+		if int(other["id"]) == my_id:
+			continue
+		var occ: bool = (other["grid_pos"] == step_cell) or (other["reserved_cell"] == step_cell)
+		if not occ:
+			continue
+		if shared_dest:
+			var ost := str(other["state"])
+			if ost == "picking" or ost == "dropping" or ost == "waiting_dock":
+				continue
+		return other
+	return {}
+
+
+func _is_head_on(agv: Dictionary, other: Dictionary, step_cell: Vector2i) -> bool:
+	if other["grid_pos"] != step_cell:
+		return false
+	var ost := str(other["state"])
+	if ost != "to_pickup" and ost != "to_dropoff" and ost != "to_charger" and ost != "sidestep":
+		return false
+	if other["reserved_cell"] == agv["grid_pos"]:
+		return true
+	var opath: Array[Vector2i] = other["path"]
+	var oidx := int(other["path_index"])
+	if oidx < opath.size() and opath[oidx] == agv["grid_pos"]:
+		return true
+	return false
+
+
+func _collect_occupied_cells(exclude_agv_id: int) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for other in agvs:
+		if int(other["id"]) == exclude_agv_id:
+			continue
+		var gp: Vector2i = other["grid_pos"]
+		if not cells.has(gp):
+			cells.append(gp)
+		var rc: Vector2i = other["reserved_cell"]
+		if rc != Vector2i(-1, -1) and not cells.has(rc):
+			cells.append(rc)
+	return cells
+
+
+func _try_sidestep_agv(agv: Dictionary, avoid_cell: Vector2i) -> bool:
+	var cur: Vector2i = agv["grid_pos"]
+	var adj := grid.get_adjacent_walkable(cur)
+	var best_side := Vector2i(-1, -1)
+	var best_dist := 999999
+	var tgt: Vector2i = agv["target_cell"]
+	for cand in adj:
+		if cand == avoid_cell:
+			continue
+		if not _find_blocking_agv(agv, cand).is_empty():
+			continue
+		var d := absi(cand.x - tgt.x) + absi(cand.y - tgt.y)
+		if d < best_dist:
+			best_dist = d
+			best_side = cand
+	if best_side == Vector2i(-1, -1):
+		return false
+
+	var st := str(agv["state"])
+	if st == "idle":
+		var spath: Array[Vector2i] = [cur, best_side]
+		agv["state"] = "sidestep"
+		agv["target_cell"] = best_side
+		agv["path"] = spath
+		agv["path_index"] = 1
+		agv["reserved_cell"] = best_side
+		agv["yielding"] = false
+		agv["yield_timer"] = 0.0
+		avoidance_sidesteps += 1
+		return true
+
+	# For a moving AGV, sidestep into best_side then continue to target_cell
+	var occupied := _collect_occupied_cells(int(agv["id"]))
+	var pen := float(get_scheduler_cfg().get("congestion_cell_penalty", 8.0))
+	var tail := grid.find_path_avoiding(best_side, tgt, occupied, [], pen)
+	if tail.is_empty():
+		tail = grid.find_path(best_side, tgt)
+	if tail.is_empty():
+		return false
+	var combined: Array[Vector2i] = [cur, best_side]
+	for k in range(1, tail.size()):
+		combined.append(tail[k])
+	agv["path"] = combined
+	agv["path_index"] = 1
+	agv["reserved_cell"] = best_side
+	agv["yielding"] = false
+	agv["yield_timer"] = 0.0
+	avoidance_sidesteps += 1
+	avoidance_repaths += 1
+	return true
+
+
+func _drain_agv_battery(agv: Dictionary, rate_per_sec: float, dt: float) -> void:
+	var bat := maxf(0.0, float(agv.get("battery", 100.0)) - rate_per_sec * dt)
+	agv["battery"] = bat
+	if bat <= 0.001 and not bool(agv.get("battery_depleted_alerted", false)):
+		agv["battery_depleted_alerted"] = true
+		battery_depleted_alerts += 1
+		events.append("low_battery")
+		alerts.append("告警：AGV #%d 电量耗尽已降速，请检查充电桩！" % int(agv["id"]))
+		_add_float_text(agv["world_pos"], "电量耗尽!", Color(0.99, 0.34, 0.36))
+
 
 func _update_agvs(dt: float) -> void:
 	var agv_cfg: Dictionary = config.get("agv", {})
 	var base_speed := float(agv_cfg.get("speed_cells_per_sec", 3.4)) * grid.cell_size
 	var pickup_dur := float(agv_cfg.get("pickup_duration", 0.45))
 	var drop_dur := float(agv_cfg.get("dropoff_duration", 0.35))
+	var drain_move := float(agv_cfg.get("drain_move_per_sec", 2.2))
+	var drain_carry := float(agv_cfg.get("drain_carry_per_sec", 3.6))
+	var drain_idle := float(agv_cfg.get("drain_idle_per_sec", 0.15))
+	var depleted_mult := float(agv_cfg.get("depleted_speed_multiplier", 0.38))
+	var charge_rate := get_charger_rate()
+	var resume_th := get_resume_battery_threshold()
 
 	for agv in agvs:
+		agv["no_charger_alert_cooldown"] = maxf(0.0, float(agv.get("no_charger_alert_cooldown", 0.0)) - dt)
+		agv_total_time += dt
 		var state := str(agv["state"])
+		if state != "idle":
+			agv_busy_time += dt
 		if state == "idle":
+			_drain_agv_battery(agv, drain_idle, dt)
+			continue
+
+		if state == "charging":
+			var c_cell: Vector2i = agv["charger_cell"]
+			if not chargers.has(c_cell):
+				_abort_agv_task(agv)
+				continue
+			var bmax := maxf(1.0, float(agv.get("battery_max", 100.0)))
+			var new_bat := minf(bmax, float(agv.get("battery", 0.0)) + charge_rate * dt)
+			agv["battery"] = new_bat
+			if new_bat > 10.0:
+				agv["battery_depleted_alerted"] = false
+			if new_bat >= resume_th or new_bat >= bmax - 0.01:
+				chargers[c_cell]["total_charges"] = int(chargers[c_cell]["total_charges"]) + 1
+				charges_completed_total += 1
+				_add_float_text(agv["world_pos"], "满电", Color(0.32, 0.96, 0.64))
+				_reset_agv_to_idle(agv)
+			continue
+
+		if state == "sidestep":
+			var eff_spd := base_speed * (depleted_mult if float(agv.get("battery", 100.0)) <= 0.001 else 1.0)
+			_drain_agv_battery(agv, drain_move, dt)
+			var done_side := _advance_agv_along_path(agv, eff_spd, dt)
+			if done_side:
+				_reset_agv_to_idle(agv)
+			continue
+
+		if state == "to_charger":
+			var eff_spd := base_speed * (depleted_mult if float(agv.get("battery", 100.0)) <= 0.001 else 1.0)
+			_drain_agv_battery(agv, drain_move, dt)
+			var arrived_ch := _advance_agv_along_path(agv, eff_spd, dt)
+			if arrived_ch:
+				var c_cell: Vector2i = agv["charger_cell"]
+				if not chargers.has(c_cell):
+					_abort_agv_task(agv)
+				else:
+					var ch: Dictionary = chargers[c_cell]
+					if int(ch["active_agv_id"]) == -1 or int(ch["active_agv_id"]) == int(agv["id"]):
+						ch["active_agv_id"] = int(agv["id"])
+						ch["reserved_agv_id"] = -1
+						agv["state"] = "charging"
+						agv["reserved_cell"] = Vector2i(-1, -1)
+						agv["yielding"] = false
+						agv["yield_timer"] = 0.0
+						events.append("charge")
+					else:
+						_reset_agv_to_idle(agv)
 			continue
 
 		if state == "waiting_dock":
+			_drain_agv_battery(agv, drain_idle, dt)
 			_update_waiting_dock_agv(agv, dt)
 		elif state == "to_pickup" or state == "to_dropoff":
-			var arrived := _advance_agv_along_path(agv, base_speed, dt)
+			var drain_rate := drain_carry if str(agv["carrying_sku"]) != "" else drain_move
+			if not bool(agv.get("yielding", false)):
+				_drain_agv_battery(agv, drain_rate, dt)
+			else:
+				_drain_agv_battery(agv, drain_idle, dt)
+			var eff_speed := base_speed * (depleted_mult if float(agv.get("battery", 100.0)) <= 0.001 else 1.0)
+			var arrived := _advance_agv_along_path(agv, eff_speed, dt)
 			if arrived:
 				var target: Vector2i = agv["target_cell"]
 				if state == "to_pickup":
@@ -1232,10 +1875,12 @@ func _update_agvs(dt: float) -> void:
 						agv["timer"] = drop_dur
 						agv["timer_max"] = drop_dur
 		elif state == "picking":
+			_drain_agv_battery(agv, drain_idle, dt)
 			agv["timer"] = float(agv["timer"]) - dt
 			if float(agv["timer"]) <= 0.0:
 				_finish_pickup(agv)
 		elif state == "dropping":
+			_drain_agv_battery(agv, drain_idle, dt)
 			agv["timer"] = float(agv["timer"]) - dt
 			if float(agv["timer"]) <= 0.0:
 				_finish_dropoff(agv)
@@ -1303,9 +1948,25 @@ func _advance_agv_along_path(agv: Dictionary, speed_px: float, dt: float) -> boo
 	var path: Array[Vector2i] = agv["path"]
 	var idx := int(agv["path_index"])
 	if path.is_empty() or idx >= path.size():
+		agv["reserved_cell"] = Vector2i(-1, -1)
+		agv["yielding"] = false
+		agv["yield_timer"] = 0.0
 		return true
 
+	agv["repath_cooldown"] = maxf(0.0, float(agv.get("repath_cooldown", 0.0)) - dt)
+	agv["avoidance_bypass_timer"] = maxf(0.0, float(agv.get("avoidance_bypass_timer", 0.0)) - dt)
+
 	var step_cell: Vector2i = path[idx]
+	if step_cell == agv["grid_pos"] and Vector2(agv["world_pos"]).distance_to(grid.cell_to_world(step_cell)) < 1.0:
+		agv["path_index"] = idx + 1
+		if int(agv["path_index"]) >= path.size():
+			agv["reserved_cell"] = Vector2i(-1, -1)
+			agv["yielding"] = false
+			agv["yield_timer"] = 0.0
+			return true
+		idx = int(agv["path_index"])
+		step_cell = path[idx]
+
 	if not grid.is_walkable(step_cell):
 		var target: Vector2i = agv["target_cell"]
 		var new_path := grid.find_path(agv["grid_pos"], target)
@@ -1314,13 +1975,103 @@ func _advance_agv_along_path(agv: Dictionary, speed_px: float, dt: float) -> boo
 			return false
 		agv["path"] = new_path
 		agv["path_index"] = 1 if new_path.size() > 1 else 0
+		agv["reserved_cell"] = Vector2i(-1, -1)
 		return false
+
+	# M1-4: Multi-AGV cell reservation, right-of-way yielding & dynamic detour/sidestep
+	if agv["reserved_cell"] != step_cell and float(agv["avoidance_bypass_timer"]) <= 0.0:
+		var blocker := _find_blocking_agv(agv, step_cell)
+		if not blocker.is_empty():
+			var sched_cfg := get_scheduler_cfg()
+			var repath_wait := float(sched_cfg.get("yield_repath_sec", 0.45))
+			var max_wait := float(sched_cfg.get("yield_max_wait_sec", 1.4))
+			var cong_pen := float(sched_cfg.get("congestion_cell_penalty", 8.0))
+
+			if not bool(agv.get("yielding", false)):
+				avoidance_yields += 1
+			agv["yielding"] = true
+			agv["yield_timer"] = float(agv.get("yield_timer", 0.0)) + dt
+
+			var head_on := _is_head_on(agv, blocker, step_cell)
+			var my_prio := _get_agv_priority(agv)
+			var other_prio := _get_agv_priority(blocker)
+			var blocker_idle := str(blocker["state"]) == "idle"
+			var resolved := false
+
+			# 1. Idle AGV blocking corridor -> nudge it aside
+			if blocker_idle:
+				if _try_sidestep_agv(blocker, agv["grid_pos"]):
+					resolved = false # Wait one tick for blocker to vacate
+
+			# 2. Head-on encounter: lower-priority AGV yields immediately via detour or sidestep
+			if not resolved and head_on and my_prio < other_prio and float(agv["repath_cooldown"]) <= 0.0:
+				var occupied := _collect_occupied_cells(int(agv["id"]))
+				var detour := grid.find_path_avoiding(agv["grid_pos"], agv["target_cell"], occupied, [step_cell], cong_pen)
+				if detour.size() > 1 and _find_blocking_agv(agv, detour[1]).is_empty():
+					agv["path"] = detour
+					agv["path_index"] = 1
+					step_cell = detour[1]
+					idx = 1
+					path = detour
+					agv["reserved_cell"] = step_cell
+					agv["yielding"] = false
+					agv["yield_timer"] = 0.0
+					agv["repath_cooldown"] = 0.45
+					avoidance_repaths += 1
+					resolved = true
+				elif _try_sidestep_agv(agv, step_cell):
+					path = agv["path"]
+					idx = int(agv["path_index"])
+					step_cell = path[idx]
+					agv["repath_cooldown"] = 0.45
+					resolved = true
+
+			# 3. Crossing/following congestion timeout -> try weighted detour repath
+			if not resolved and float(agv["yield_timer"]) >= repath_wait and float(agv["repath_cooldown"]) <= 0.0:
+				var occupied := _collect_occupied_cells(int(agv["id"]))
+				var detour := grid.find_path_avoiding(agv["grid_pos"], agv["target_cell"], occupied, [step_cell], cong_pen)
+				if detour.size() > 1 and _find_blocking_agv(agv, detour[1]).is_empty():
+					agv["path"] = detour
+					agv["path_index"] = 1
+					step_cell = detour[1]
+					idx = 1
+					path = detour
+					agv["reserved_cell"] = step_cell
+					agv["yielding"] = false
+					agv["yield_timer"] = 0.0
+					agv["repath_cooldown"] = 0.50
+					avoidance_repaths += 1
+					resolved = true
+				elif my_prio < other_prio and _try_sidestep_agv(agv, step_cell):
+					path = agv["path"]
+					idx = int(agv["path_index"])
+					step_cell = path[idx]
+					agv["repath_cooldown"] = 0.50
+					resolved = true
+				else:
+					agv["repath_cooldown"] = 0.30
+
+			# 4. Hard deadlock-breaker safety net (1-tile dead-end corridor with zero sidestep cells)
+			if not resolved and float(agv["yield_timer"]) >= max_wait:
+				agv["avoidance_bypass_timer"] = 0.85
+				agv["yielding"] = false
+				agv["yield_timer"] = 0.0
+				agv["reserved_cell"] = step_cell
+				resolved = true
+
+			if not resolved:
+				return false
+		else:
+			agv["reserved_cell"] = step_cell
+			agv["yielding"] = false
+			agv["yield_timer"] = 0.0
 
 	var target_pos := grid.cell_to_world(step_cell)
 	var current_pos: Vector2 = agv["world_pos"]
 	var diff := target_pos - current_pos
 	var dist := diff.length()
-	var move_dist := speed_px * dt
+	var effective_spd := speed_px * (0.60 if float(agv["avoidance_bypass_timer"]) > 0.0 else 1.0)
+	var move_dist := effective_spd * dt
 
 	if dist > 0.001:
 		agv["heading"] = diff.angle()
@@ -1330,7 +2081,14 @@ func _advance_agv_along_path(agv: Dictionary, speed_px: float, dt: float) -> boo
 	if move_dist >= dist:
 		agv["world_pos"] = target_pos
 		agv["grid_pos"] = step_cell
+		agv["reserved_cell"] = Vector2i(-1, -1)
 		agv["path_index"] = idx + 1
+		if grid.in_bounds(step_cell):
+			var tidx := step_cell.y * grid.width + step_cell.x
+			if tidx >= 0 and tidx < cell_traffic.size():
+				cell_traffic[tidx] += 1.0
+				if cell_traffic[tidx] > max_cell_traffic:
+					max_cell_traffic = cell_traffic[tidx]
 		return int(agv["path_index"]) >= path.size()
 	else:
 		agv["world_pos"] = current_pos + diff.normalized() * move_dist
@@ -1381,6 +2139,7 @@ func _finish_pickup(agv: Dictionary) -> void:
 			if not grid.consume_reserved_shelf_item(shelf_cell, sku):
 				_abort_agv_task(agv)
 				return
+			shelf_picks_total += 1
 		elif ib_cell != Vector2i(-1, -1):
 			if not _consume_reserved_inbound_item(ib_cell, sku):
 				_abort_agv_task(agv)
@@ -1482,6 +2241,8 @@ func _finish_dropoff(agv: Dictionary) -> void:
 			gold += reward
 			total_earned += reward
 			completed_orders += 1
+			completed_order_times.append(elapsed_time)
+			_record_ledger("order_income", reward, "订单 #%d 交付" % int(order["id"]))
 			if outbound_docks.has(finished_dock_cell):
 				outbound_docks[finished_dock_cell]["dispatched_count"] = int(outbound_docks[finished_dock_cell]["dispatched_count"]) + 1
 			orders.remove_at(oidx)
@@ -1492,6 +2253,7 @@ func _finish_dropoff(agv: Dictionary) -> void:
 
 
 func _reset_agv_to_idle(agv: Dictionary) -> void:
+	_release_charger_claim(agv)
 	agv["state"] = "idle"
 	agv["task_type"] = ""
 	agv["order_id"] = -1
@@ -1505,6 +2267,13 @@ func _reset_agv_to_idle(agv: Dictionary) -> void:
 	agv["wait_timer"] = 0.0
 	agv["is_restock"] = false
 	agv["restock_sku"] = ""
+	agv["reserved_cell"] = Vector2i(-1, -1)
+	agv["yielding"] = false
+	agv["yield_timer"] = 0.0
+	agv["repath_cooldown"] = 0.0
+	agv["avoidance_bypass_timer"] = 0.0
+	agv["dispatch_tag"] = ""
+	agv["priority"] = 10.0
 	agv["path"] = _make_empty_path()
 	agv["path_index"] = 0
 
@@ -1518,6 +2287,7 @@ func _abort_agv_task(agv: Dictionary, restore_order: bool = true) -> void:
 	var dock_cell: Vector2i = agv["dock_cell"]
 
 	_release_dock_claim(agv)
+	_release_charger_claim(agv)
 
 	if tt == "restock":
 		if carrying == "":
@@ -1559,7 +2329,7 @@ func _abort_agv_task(agv: Dictionary, restore_order: bool = true) -> void:
 func _repath_affected_agvs() -> void:
 	for agv in agvs:
 		var state := str(agv["state"])
-		if state != "to_pickup" and state != "to_dropoff":
+		if state != "to_pickup" and state != "to_dropoff" and state != "to_charger":
 			continue
 		var target: Vector2i = agv["target_cell"]
 		var new_path := grid.find_path(agv["grid_pos"], target)
@@ -1568,6 +2338,7 @@ func _repath_affected_agvs() -> void:
 		else:
 			agv["path"] = new_path
 			agv["path_index"] = 1 if new_path.size() > 1 else 0
+			agv["reserved_cell"] = Vector2i(-1, -1)
 
 
 func _check_fail_conditions() -> void:
@@ -1577,9 +2348,9 @@ func _check_fail_conditions() -> void:
 		game_over = true
 		game_over_reason = "订单超时达到上限（%d/%d），仓库信誉归零。" % [timeouts, max_timeouts]
 		events.append("gameover")
-	elif gold < 0:
+	elif gold < get_bankruptcy_line():
 		game_over = true
-		game_over_reason = "流动资金跌破零线（%dG），仓库资金链断裂破产。" % gold
+		game_over_reason = "流动资金跌破破产线（%dG < %dG），仓库资金链断裂破产。" % [gold, get_bankruptcy_line()]
 		events.append("gameover")
 
 

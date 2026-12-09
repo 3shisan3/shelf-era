@@ -140,6 +140,48 @@ func find_path(from_cell: Vector2i, to_cell: Vector2i) -> Array[Vector2i]:
 	return astar.get_id_path(from_cell, to_cell)
 
 
+func find_path_avoiding(
+	from_cell: Vector2i,
+	to_cell: Vector2i,
+	penalty_cells: Array[Vector2i],
+	solid_cells: Array[Vector2i] = [],
+	cell_penalty: float = 8.0
+) -> Array[Vector2i]:
+	if not in_bounds(from_cell) or not in_bounds(to_cell):
+		return []
+	if astar.is_point_solid(from_cell) or astar.is_point_solid(to_cell):
+		return []
+
+	var prev_weights: Dictionary = {}
+	var prev_solids: Dictionary = {}
+
+	for c in penalty_cells:
+		if c == from_cell or c == to_cell or not in_bounds(c):
+			continue
+		if not astar.is_point_solid(c):
+			if not prev_weights.has(c):
+				prev_weights[c] = astar.get_point_weight_scale(c)
+			astar.set_point_weight_scale(c, maxf(1.0, cell_penalty))
+
+	for c in solid_cells:
+		if c == from_cell or c == to_cell or not in_bounds(c):
+			continue
+		if not prev_solids.has(c):
+			prev_solids[c] = astar.is_point_solid(c)
+		astar.set_point_solid(c, true)
+
+	var path := astar.get_id_path(from_cell, to_cell)
+
+	for c_var in prev_solids.keys():
+		var c: Vector2i = c_var
+		astar.set_point_solid(c, bool(prev_solids[c]))
+	for c_var in prev_weights.keys():
+		var c: Vector2i = c_var
+		astar.set_point_weight_scale(c, float(prev_weights[c]))
+
+	return path
+
+
 func would_block_docks(candidate_cell: Vector2i) -> bool:
 	if not in_bounds(candidate_cell):
 		return true

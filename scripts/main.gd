@@ -11,7 +11,9 @@ var sfx: SfxPlayer
 var _is_panning: bool = false
 var _selected_tool: String = "shelf"
 var _orders_collapsed: bool = false
+var _stats_visible: bool = false
 var _toast_timer: float = 0.0
+var _alert_timer: float = 0.0
 var _hud_order_timer: float = 0.0
 var _mouse_screen_pos: Vector2 = Vector2(-999.0, -999.0)
 var _mouse_in_world: bool = false
@@ -32,12 +34,20 @@ var _lbl_orders: Label
 var _lbl_stock: Label
 var _lbl_rep: Label
 var _lbl_agvs: Label
+var _lbl_battery: Label
 var _lbl_status: Label
 var _btn_speed_1x: Button
 var _btn_speed_2x: Button
 var _btn_pause: Button
 var _btn_mute: Button
 var _btn_buy_agv: Button
+var _btn_stats: Button
+var _btn_heatmap: Button
+
+var _stats_panel: PanelContainer
+var _stats_kpi_lbl: Label
+var _stats_ledger_lbl: Label
+var _stats_log_lbl: Label
 
 var _order_panel: PanelContainer
 var _order_header_label: Label
@@ -53,6 +63,8 @@ var _hover_hint_lbl: Label
 
 var _toast_panel: PanelContainer
 var _toast_label: Label
+var _alert_panel: PanelContainer
+var _alert_label: Label
 
 var _pause_overlay: ColorRect
 var _pause_stats_lbl: Label
@@ -120,6 +132,8 @@ func _load_ui_assets() -> void:
 		"ico_down": "res://assets/ui/ico_down.png",
 		"ico_up": "res://assets/ui/ico_up.png",
 		"ico_info": "res://assets/ui/ico_info.png",
+		"ico_power": "res://assets/ui/ico_power.png",
+		"ico_stats": "res://assets/ui/ico_stats.png",
 		"icon_coin": "res://assets/sprites/icon_coin.png",
 		"agv_icon": "res://assets/sprites/agv_icon.png",
 		"shelf_icon": "res://assets/sprites/shelf_base.png",
@@ -240,6 +254,8 @@ func _process(delta: float) -> void:
 
 	for ev in sim.drain_events():
 		sfx.play(ev)
+	for al in sim.drain_alerts():
+		_show_alert(al)
 
 	warehouse_view.sync_visuals()
 	_hud_order_timer -= delta
@@ -253,6 +269,11 @@ func _process(delta: float) -> void:
 		_toast_timer -= delta
 		if _toast_timer <= 0.0 and _toast_panel != null:
 			_toast_panel.visible = false
+
+	if _alert_timer > 0.0:
+		_alert_timer -= delta
+		if _alert_timer <= 0.0 and _alert_panel != null:
+			_alert_panel.visible = false
 
 
 func _handle_camera_pan(delta: float) -> void:
@@ -284,6 +305,9 @@ func _is_over_hud(screen_pos: Vector2) -> bool:
 		return true
 	if _order_panel != null and _order_panel.visible:
 		if _order_panel.get_global_rect().has_point(screen_pos):
+			return true
+	if _stats_panel != null and _stats_panel.visible:
+		if _stats_panel.get_global_rect().has_point(screen_pos):
 			return true
 	return false
 
@@ -355,6 +379,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_set_speed(2.0 if sim.sim_speed < 1.5 else 1.0)
 			KEY_O:
 				_on_toggle_orders_collapsed()
+			KEY_T:
+				_on_toggle_stats_panel()
+			KEY_H:
+				_on_toggle_heatmap()
 			KEY_M:
 				_on_toggle_mute()
 			KEY_R:
@@ -416,6 +444,26 @@ func _on_toggle_orders_collapsed() -> void:
 		_btn_collapse_orders.tooltip_text = "展开订单队列 (O)" if _orders_collapsed else "折叠订单队列 (O)"
 
 
+func _on_toggle_stats_panel() -> void:
+	_stats_visible = not _stats_visible
+	sfx.play("click", -9.0)
+	if _stats_panel != null:
+		_stats_panel.visible = _stats_visible
+	if _btn_stats != null:
+		_apply_button_theme(_btn_stats, "blue" if _stats_visible else "grey", Color(0.97, 0.99, 1.0) if _stats_visible else Color(0.10, 0.14, 0.20))
+	_refresh_hud(true)
+
+
+func _on_toggle_heatmap() -> void:
+	warehouse_view.show_heatmap = not warehouse_view.show_heatmap
+	sfx.play("toggle", -9.0)
+	if _btn_heatmap != null:
+		var on: bool = bool(warehouse_view.show_heatmap)
+		_apply_button_theme(_btn_heatmap, "yellow" if on else "grey", Color(0.12, 0.10, 0.04) if on else Color(0.10, 0.14, 0.20))
+	_show_toast("通道热力视图：已开启" if warehouse_view.show_heatmap else "通道热力视图：已关闭")
+	warehouse_view.sync_visuals()
+
+
 func _on_restart() -> void:
 	sim.reset()
 	sfx.play("toggle")
@@ -431,6 +479,14 @@ func _show_toast(msg: String) -> void:
 	_toast_label.text = msg
 	_toast_panel.visible = true
 	_toast_timer = 1.8
+
+
+func _show_alert(msg: String) -> void:
+	if _alert_label == null or _alert_panel == null:
+		return
+	_alert_label.text = msg
+	_alert_panel.visible = true
+	_alert_timer = 3.8
 
 
 func _build_hud() -> void:
@@ -583,6 +639,15 @@ func _build_hud() -> void:
 	agv_group.add_child(_lbl_agvs)
 	top_row.add_child(agv_group)
 
+	var bat_group := HBoxContainer.new()
+	bat_group.add_theme_constant_override("separation", 4)
+	bat_group.add_child(_make_icon_rect(_ui_tex.get("ico_power"), 18, Color(0.32, 0.96, 0.64)))
+	_lbl_battery = Label.new()
+	_lbl_battery.add_theme_font_size_override("font_size", 14)
+	_lbl_battery.add_theme_color_override("font_color", Color(0.36, 0.96, 0.66))
+	bat_group.add_child(_lbl_battery)
+	top_row.add_child(bat_group)
+
 	var stock_group := HBoxContainer.new()
 	stock_group.add_theme_constant_override("separation", 5)
 	stock_group.add_child(_make_icon_rect(_ui_tex.get("shelf_icon"), 20, Color.WHITE))
@@ -699,6 +764,72 @@ func _build_hud() -> void:
 	_order_list_box.add_theme_constant_override("separation", 6)
 	_order_scroll.add_child(_order_list_box)
 
+	# --- LEFT OPERATIONS ANALYTICS & LEDGER PANEL (M1-6 + M1-7, toggle with T) ---
+	_stats_panel = PanelContainer.new()
+	_stats_panel.name = "StatsLedgerPanel"
+	_stats_panel.anchor_left = 0.0
+	_stats_panel.anchor_right = 0.0
+	_stats_panel.anchor_top = 0.0
+	_stats_panel.anchor_bottom = 0.0
+	_stats_panel.offset_left = 10
+	_stats_panel.offset_right = 278
+	_stats_panel.offset_top = TOP_BAR_H + 8
+	_stats_panel.offset_bottom = 458
+	_stats_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_stats_panel.visible = false
+	_stats_panel.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.09, 0.13, 0.20, 0.94), 14, 14, 14, 14, 12, 10)
+	)
+	_hud_root.add_child(_stats_panel)
+
+	var stats_box := VBoxContainer.new()
+	stats_box.add_theme_constant_override("separation", 6)
+	_stats_panel.add_child(stats_box)
+
+	var stats_hdr := HBoxContainer.new()
+	stats_hdr.add_theme_constant_override("separation", 6)
+	stats_box.add_child(stats_hdr)
+	stats_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_stats"), 18, Color(0.45, 0.88, 1.0)))
+
+	var stats_title := Label.new()
+	stats_title.text = "运营统计与账本 (T)"
+	stats_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stats_title.add_theme_font_size_override("font_size", 14)
+	stats_title.add_theme_color_override("font_color", Color(0.76, 0.92, 1.0))
+	stats_hdr.add_child(stats_title)
+
+	var btn_close_stats := Button.new()
+	btn_close_stats.text = "×"
+	_apply_button_theme(btn_close_stats, "grey")
+	btn_close_stats.custom_minimum_size = Vector2(28, 24)
+	btn_close_stats.pressed.connect(_on_toggle_stats_panel)
+	stats_hdr.add_child(btn_close_stats)
+
+	_stats_kpi_lbl = Label.new()
+	_stats_kpi_lbl.add_theme_font_size_override("font_size", 12)
+	_stats_kpi_lbl.add_theme_color_override("font_color", Color(0.84, 0.94, 0.98))
+	_stats_kpi_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	stats_box.add_child(_stats_kpi_lbl)
+
+	var sep1 := HSeparator.new()
+	stats_box.add_child(sep1)
+
+	_stats_ledger_lbl = Label.new()
+	_stats_ledger_lbl.add_theme_font_size_override("font_size", 12)
+	_stats_ledger_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.56))
+	_stats_ledger_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	stats_box.add_child(_stats_ledger_lbl)
+
+	var sep2 := HSeparator.new()
+	stats_box.add_child(sep2)
+
+	_stats_log_lbl = Label.new()
+	_stats_log_lbl.add_theme_font_size_override("font_size", 11)
+	_stats_log_lbl.add_theme_color_override("font_color", Color(0.72, 0.82, 0.92))
+	_stats_log_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	stats_box.add_child(_stats_log_lbl)
+
 	# --- BOTTOM BUILD BAR ---
 	var bottom_panel := PanelContainer.new()
 	bottom_panel.name = "BottomBar"
@@ -719,7 +850,7 @@ func _build_hud() -> void:
 	var tool_defs: Array[Array] = [
 		["shelf", "[1] 货架 (%dG)" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
 		["pick_station", "[2] 拣货站 (%dG)" % sim.get_building_cost("pick_station"), "pick_icon", "建造拣货打包站（同时打包 3 笔订单）"],
-		["charger", "[3] 充电桩 (%dG)" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩"],
+		["charger", "[3] 充电桩 (%dG)" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩（低电自动前往补能）"],
 		["", "[4] 检视", "ico_info", "检视地块 / 左键切换货架品类筛选 / 右键拆除"],
 	]
 	for td in tool_defs:
@@ -743,14 +874,32 @@ func _build_hud() -> void:
 	_btn_buy_agv.pressed.connect(_on_buy_agv)
 	bottom_row.add_child(_btn_buy_agv)
 
+	_btn_stats = Button.new()
+	_btn_stats.name = "BtnStats"
+	_btn_stats.text = "[T] 统计"
+	_btn_stats.icon = _ui_tex.get("ico_stats")
+	_btn_stats.tooltip_text = "打开 / 关闭运营统计与账本面板 (T)"
+	_apply_button_theme(_btn_stats, "grey")
+	_btn_stats.pressed.connect(_on_toggle_stats_panel)
+	bottom_row.add_child(_btn_stats)
+
+	_btn_heatmap = Button.new()
+	_btn_heatmap.name = "BtnHeatmap"
+	_btn_heatmap.text = "[H] 热力"
+	_btn_heatmap.icon = _ui_tex.get("ico_list")
+	_btn_heatmap.tooltip_text = "切换仓储通道交通热力视图 (H)"
+	_apply_button_theme(_btn_heatmap, "grey")
+	_btn_heatmap.pressed.connect(_on_toggle_heatmap)
+	bottom_row.add_child(_btn_heatmap)
+
 	var b_spacer := Control.new()
 	b_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bottom_row.add_child(b_spacer)
 
 	var hint := Label.new()
-	hint.text = "左键建造 | 右键拆除 | WASD/中键平移 | 滚轮缩放 | 空格暂停 | F 二倍速"
-	hint.add_theme_font_size_override("font_size", 12)
+	hint.text = "左键建造 | 右键拆除 | WASD平移 | 滚轮缩放 | 空格暂停 | T统计 | H热力"
+	hint.add_theme_font_size_override("font_size", 11)
 	hint.add_theme_color_override("font_color", Color(0.66, 0.76, 0.86))
 	bottom_row.add_child(hint)
 
@@ -811,6 +960,38 @@ func _build_hud() -> void:
 	_toast_label.add_theme_font_size_override("font_size", 14)
 	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42))
 	_toast_panel.add_child(_toast_label)
+
+	# --- LOW BATTERY / CRITICAL ALERT BANNER (M1-5) ---
+	_alert_panel = PanelContainer.new()
+	_alert_panel.name = "AlertBanner"
+	_alert_panel.anchor_left = 0.5
+	_alert_panel.anchor_right = 0.5
+	_alert_panel.anchor_top = 0.0
+	_alert_panel.anchor_bottom = 0.0
+	_alert_panel.offset_left = -240
+	_alert_panel.offset_right = 240
+	_alert_panel.offset_top = TOP_BAR_H + 8
+	_alert_panel.offset_bottom = TOP_BAR_H + 42
+	_alert_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_alert_panel.add_theme_stylebox_override(
+		"panel",
+		_make_flat_style(Color(0.24, 0.07, 0.09, 0.96), Color(0.99, 0.34, 0.36, 0.96), 8, 12, 5)
+	)
+	_alert_panel.visible = false
+	_hud_root.add_child(_alert_panel)
+
+	var alert_row := HBoxContainer.new()
+	alert_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	alert_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	alert_row.add_theme_constant_override("separation", 8)
+	_alert_panel.add_child(alert_row)
+	alert_row.add_child(_make_icon_rect(_ui_tex.get("ico_warning"), 18, Color(1.0, 0.42, 0.42)))
+
+	_alert_label = Label.new()
+	_alert_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_alert_label.add_theme_font_size_override("font_size", 13)
+	_alert_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.88))
+	alert_row.add_child(_alert_label)
 
 	# --- GAME OVER MODAL OVERLAY ---
 	_gameover_overlay = ColorRect.new()
@@ -996,6 +1177,24 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		_lbl_rep.add_theme_color_override("font_color", Color(0.72, 0.92, 0.80))
 
 	_lbl_agvs.text = "AGV %d/%d" % [sim.agvs.size(), sim.get_agv_max_count()]
+	if _lbl_battery != null:
+		var bat_info := sim.get_fleet_battery_summary()
+		var avg_p := int(bat_info["avg_pct"])
+		var ch_n := int(bat_info["charging_count"])
+		var dep_n := int(bat_info["depleted_count"])
+		var low_n := int(bat_info["low_count"])
+		if dep_n > 0:
+			_lbl_battery.text = "电量 %d%% (耗尽%d)" % [avg_p, dep_n]
+			_lbl_battery.add_theme_color_override("font_color", Color(1.0, 0.36, 0.38))
+		elif ch_n > 0:
+			_lbl_battery.text = "电量 %d%% (充%d)" % [avg_p, ch_n]
+			_lbl_battery.add_theme_color_override("font_color", Color(0.36, 0.96, 0.72))
+		elif low_n > 0:
+			_lbl_battery.text = "电量 %d%% (低%d)" % [avg_p, low_n]
+			_lbl_battery.add_theme_color_override("font_color", Color(1.0, 0.78, 0.30))
+		else:
+			_lbl_battery.text = "电量 %d%%" % avg_p
+			_lbl_battery.add_theme_color_override("font_color", Color(0.42, 0.94, 0.66))
 	if _lbl_stock != null:
 		var inv := sim.get_total_inventory_summary()
 		_lbl_stock.text = "库存 %d/%d" % [int(inv["stock"]), int(inv["capacity"])]
@@ -1013,6 +1212,43 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	if _order_header_label != null:
 		_order_header_label.text = "订单队列 (%d)" % sim.orders.size()
 
+	if _stats_visible and _stats_kpi_lbl != null and rebuild_orders:
+		var a := sim.get_analytics_summary()
+		var led: Dictionary = a["ledger"]
+		_stats_kpi_lbl.text = "出单速率：%.1f 单/分\nAGV 利用率：%.0f%%\n货架周转：%.2f 次/储位（取货 %d）\n路径避让：让行 %d · 绕行 %d · 补能 %d 次" % [
+			float(a["orders_per_min"]),
+			float(a["agv_utilization_pct"]),
+			float(a["shelf_turnover"]),
+			int(a["shelf_picks_total"]),
+			int(a["avoidance_yields"]),
+			int(a["avoidance_repaths"]),
+			int(a["charges_completed"]),
+		]
+		var net := int(a["net_profit"])
+		var net_sign := "+" if net >= 0 else ""
+		_stats_ledger_lbl.text = "收支账本（净收益 %s%dG）\n订单收入：+%dG | 拆除返还：+%dG\n建造支出：-%dG | 购车支出：-%dG\n周期维护：-%dG（%.0f秒后 -%dG）\n超时罚款：-%dG" % [
+			net_sign, net,
+			int(led.get("order_income", 0)),
+			int(led.get("demolish_refund", 0)),
+			int(led.get("build_expense", 0)),
+			int(led.get("agv_expense", 0)),
+			int(led.get("upkeep_expense", 0)),
+			float(a["upkeep_countdown"]),
+			int(a["projected_upkeep"]),
+			int(led.get("penalty_expense", 0)),
+		]
+		var entries: Array = a["recent_entries"]
+		var lines: Array[String] = ["近期流水："]
+		var start_i := maxi(0, entries.size() - 5)
+		for idx in range(entries.size() - 1, start_i - 1, -1):
+			var e: Dictionary = entries[idx]
+			var amt := int(e["amount"])
+			var sgn := "+" if amt >= 0 else ""
+			lines.append("· %s %s%dG" % [str(e["label"]), sgn, amt])
+		if entries.is_empty():
+			lines.append("· 暂无资金流水")
+		_stats_log_lbl.text = "\n".join(lines)
+
 	if rebuild_orders and not _orders_collapsed:
 		for child in _order_list_box.get_children():
 			child.queue_free()
@@ -1029,7 +1265,8 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				var t_left := maxf(0.0, float(order["time_left"]))
 				var dl := maxf(1.0, float(order["deadline"]))
 				var ratio := clampf(t_left / dl, 0.0, 1.0)
-				var urgent := t_left < 9.0
+				var urgent_th := float(sim.get_scheduler_cfg().get("urgent_threshold_sec", 12.0))
+				var urgent := t_left <= urgent_th or ratio < 0.30
 				var sku_id := str(order["sku"])
 				var border_col := Color(0.98, 0.34, 0.36) if urgent else sim.get_sku_color(sku_id)
 				card.add_theme_stylebox_override(
@@ -1065,7 +1302,10 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 						st_tag = "待发运"
 					"delivering":
 						st_tag = "送出库"
-				lbl_left.text = "#%d %s [%s]" % [int(order["id"]), sku_lbl, st_tag]
+				var urg_prefix := "急·" if urgent else ""
+				var agv_id := int(order.get("agv_id", -1))
+				var agv_suffix := "#%d" % agv_id if agv_id != -1 else ""
+				lbl_left.text = "#%d %s [%s%s%s]" % [int(order["id"]), sku_lbl, urg_prefix, st_tag, agv_suffix]
 				lbl_left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				lbl_left.add_theme_font_size_override("font_size", 12)
 				lbl_left.add_theme_color_override("font_color", sim.get_sku_color(sku_id).lightened(0.15))

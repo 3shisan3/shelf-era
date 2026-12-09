@@ -6,6 +6,7 @@ const MAX_CARGO_INSTANCES := 2048
 var sim: WarehouseSimulation
 var hover_cell: Vector2i = Vector2i(-1, -1)
 var selected_tool: String = "shelf" # "", "shelf", "pick_station", "charger"
+var show_heatmap: bool = false
 var ui_font: Font = null
 
 var _agv_mm_node: MultiMeshInstance2D
@@ -143,9 +144,19 @@ func _update_multimeshes() -> void:
 		var state := str(agv["state"])
 		var task_type := str(agv.get("task_type", ""))
 		var carrying_packed := bool(agv.get("carrying_packed", false))
+		var bat := float(agv.get("battery", 100.0))
+		var is_yielding := bool(agv.get("yielding", false))
 
 		var tint := Color(0.84, 0.90, 0.96)
-		if state == "waiting_dock":
+		if bat <= 0.01 and state != "charging":
+			tint = Color(1.0, 0.48, 0.48)
+		elif state == "charging":
+			tint = Color(0.45, 1.0, 0.78)
+		elif state == "to_charger":
+			tint = Color(0.52, 0.94, 0.92)
+		elif is_yielding:
+			tint = Color(1.0, 0.90, 0.50)
+		elif state == "waiting_dock":
 			tint = Color(0.75, 0.82, 1.0)
 		elif task_type == "restock":
 			tint = Color(0.56, 0.92, 1.0)
@@ -306,6 +317,7 @@ func _draw() -> void:
 						draw_texture_rect(_tex_pad_charger, inner, false, Color.WHITE)
 					if _tex_charger_coil != null:
 						draw_texture_rect(_tex_charger_coil, building_rect, false, Color(0.88, 1.0, 0.92, 1.0))
+					_draw_charger_overlay(rect, cell, font)
 				WarehouseGrid.TileType.INBOUND:
 					if _tex_pad_inbound != null:
 						draw_texture_rect(_tex_pad_inbound, inner, false, Color.WHITE)
@@ -334,24 +346,77 @@ func _draw() -> void:
 		var py := float(y) * cs
 		draw_line(Vector2(0.0, py), Vector2(world_size.x, py), grid_col, 1.0)
 
-	# Active AGV A* path navigation trails & dock-queue waiting rings (procedural effect)
+	# M1-7: Optional Corridor Traffic Heatmap Overlay (procedural thermal effect over real floor)
+	if show_heatmap:
+		var peak := maxf(1.0, sim.max_cell_traffic)
+		for y in range(g.height):
+			for x in range(g.width):
+				var cell := Vector2i(x, y)
+				if not g.is_walkable(cell):
+					continue
+				var heat := sim.get_cell_traffic(cell)
+				if heat <= 0.05:
+					continue
+				var norm := clampf(heat / peak, 0.0, 1.0)
+				var hcol: Color
+				if norm < 0.5:
+					hcol = Color(0.14, 0.72, 0.96, 0.22).lerp(Color(0.98, 0.82, 0.18, 0.42), norm * 2.0)
+				else:
+					hcol = Color(0.98, 0.82, 0.18, 0.42).lerp(Color(0.98, 0.24, 0.22, 0.58), (norm - 0.5) * 2.0)
+				var hrect := Rect2(Vector2(float(x) * cs, float(y) * cs), Vector2(cs, cs)).grow(-2.0)
+				draw_rect(hrect, hcol, true)
+				if norm >= 0.35:
+					draw_rect(hrect, Color(hcol.r, hcol.g, hcol.b, 0.85), false, 1.5)
+
+	# Active AGV A* path navigation trails, yielding rings, & battery bars (procedural effect)
+	var low_bat_th := sim.get_low_battery_threshold()
 	for agv in sim.agvs:
-		if str(agv["state"]) == "waiting_dock":
-			draw_arc(Vector2(agv["world_pos"]), cs * 0.42, 0.0, TAU, 20, Color(0.38, 0.84, 1.0, 0.85), 2.0, true)
+		var pos := Vector2(agv["world_pos"])
+		var st := str(agv["state"])
+		var bat := float(agv.get("battery", 100.0))
+		var bmax := maxf(1.0, float(agv.get("battery_max", 100.0)))
+		var bat_ratio := clampf(bat / bmax, 0.0, 1.0)
+
+		if st == "waiting_dock":
+			draw_arc(pos, cs * 0.42, 0.0, TAU, 20, Color(0.38, 0.84, 1.0, 0.85), 2.0, true)
+		elif st == "charging":
+			draw_arc(pos, cs * 0.44, 0.0, TAU, 24, Color(0.24, 0.96, 0.62, 0.90), 2.4, true)
+		elif bool(agv.get("yielding", false)):
+			draw_arc(pos, cs * 0.43, 0.0, TAU, 20, Color(1.0, 0.78, 0.22, 0.92), 2.4, true)
+			draw_string(font, pos + Vector2(-6.0, -cs * 0.40), "让", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.88, 0.36))
+		elif bat <= 0.01:
+			draw_arc(pos, cs * 0.44, 0.0, TAU, 20, Color(0.99, 0.28, 0.32, 0.92), 2.4, true)
+			draw_string(font, pos + Vector2(-12.0, -cs * 0.40), "低电", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.44, 0.44))
+
+		# Per-AGV crisp battery bar underneath sprite
+		var bar_w := cs * 0.64
+		var bar_rect := Rect2(pos + Vector2(-bar_w * 0.5, cs * 0.34), Vector2(bar_w, 4.0))
+		draw_rect(bar_rect, Color(0.06, 0.09, 0.14, 0.88), true)
+		var bat_col := Color(0.24, 0.92, 0.56) if bat_ratio > 0.50 else (Color(0.98, 0.78, 0.24) if bat > low_bat_th else Color(0.98, 0.32, 0.36))
+		if bat_ratio > 0.0:
+			draw_rect(Rect2(bar_rect.position, Vector2(bar_w * bat_ratio, 4.0)), bat_col, true)
+
 		var path: Array[Vector2i] = agv["path"]
 		var p_idx := int(agv["path_index"])
 		if path.is_empty() or p_idx >= path.size():
 			continue
 		var pts := PackedVector2Array()
-		pts.append(Vector2(agv["world_pos"]))
+		pts.append(pos)
 		for i in range(p_idx, path.size()):
 			pts.append(g.cell_to_world(path[i]))
 		if pts.size() >= 2:
 			var carrying := str(agv["carrying_sku"])
 			var is_packed := bool(agv.get("carrying_packed", false))
+			var dtag := str(agv.get("dispatch_tag", ""))
 			var line_col := Color(0.32, 0.96, 0.62) if is_packed else (sim.get_sku_color(carrying) if carrying != "" else Color(0.98, 0.78, 0.30))
-			line_col.a = 0.52
-			draw_polyline(pts, line_col, 2.5, true)
+			var line_w := 2.5
+			if str(agv.get("task_type", "")) == "charge":
+				line_col = Color(0.24, 0.96, 0.74)
+			elif dtag == "急单" or dtag == "急发运":
+				line_col = Color(1.0, 0.38, 0.42)
+				line_w = 3.0
+			line_col.a = 0.58
+			draw_polyline(pts, line_col, line_w, true)
 
 	# Hover build ghost preview (real building texture ghost + valid/invalid ring)
 	if g.in_bounds(hover_cell):
@@ -479,6 +544,32 @@ func _draw_outbound_overlay(rect: Rect2, cell: Vector2i, font: Font) -> void:
 		draw_rect(badge, Color(0.24, 0.14, 0.06, 0.92), true)
 		draw_rect(badge, Color(1.0, 0.72, 0.26, 0.95), false, 1.0)
 		draw_string(font, badge.position + Vector2(2.0, 11.0), "队%d" % q_len, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.92, 0.76))
+
+
+func _draw_charger_overlay(rect: Rect2, cell: Vector2i, font: Font) -> void:
+	if not sim.chargers.has(cell):
+		return
+	var ch: Dictionary = sim.chargers[cell]
+	var active_id := int(ch.get("active_agv_id", -1))
+	var res_id := int(ch.get("reserved_agv_id", -1))
+
+	var bar_bg := Rect2(rect.position + Vector2(4.0, rect.size.y - 7.0), Vector2(rect.size.x - 8.0, 4.0))
+	draw_rect(bar_bg, Color(0.06, 0.12, 0.10, 0.85), true)
+	if active_id != -1:
+		var agv := sim._find_agv_by_id(active_id)
+		var ratio := 0.0
+		if not agv.is_empty():
+			ratio = clampf(float(agv.get("battery", 0.0)) / maxf(1.0, float(agv.get("battery_max", 100.0))), 0.0, 1.0)
+		draw_rect(Rect2(bar_bg.position, Vector2(bar_bg.size.x * ratio, bar_bg.size.y)), Color(0.24, 0.96, 0.62), true)
+		var badge := Rect2(rect.position + Vector2(rect.size.x - 18.0, 3.0), Vector2(15.0, 14.0))
+		draw_rect(badge, Color(0.06, 0.24, 0.16, 0.92), true)
+		draw_rect(badge, Color(0.30, 0.96, 0.64, 0.95), false, 1.0)
+		draw_string(font, badge.position + Vector2(2.0, 11.0), "充", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.84, 1.0, 0.90))
+	elif res_id != -1:
+		var badge := Rect2(rect.position + Vector2(rect.size.x - 18.0, 3.0), Vector2(15.0, 14.0))
+		draw_rect(badge, Color(0.08, 0.18, 0.24, 0.90), true)
+		draw_rect(badge, Color(0.38, 0.86, 1.0, 0.92), false, 1.0)
+		draw_string(font, badge.position + Vector2(2.0, 11.0), "约", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.84, 0.96, 1.0))
 
 
 func _get_tool_preview_texture(tool_key: String) -> Texture2D:

@@ -78,6 +78,8 @@
 | `assets/ui/ico_up.png` | `kenney-game-icons` / `PNG/White/1x/up.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_wrench.png` | `kenney-game-icons` / `PNG/White/1x/wrench.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_info.png` | `kenney-game-icons` / `PNG/White/1x/information.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_power.png` | `kenney-game-icons` / `PNG/White/1x/power.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_stats.png` | `kenney-game-icons` / `PNG/White/1x/barsVertical.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 
 ### 音效（`assets/audio/`）
 
@@ -92,17 +94,19 @@
 | `assets/audio/sfx_click.ogg` | `kenney-interface-sounds` / `Audio/click_002.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_toggle.ogg` | `kenney-interface-sounds` / `Audio/switch_002.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_gameover.ogg` | `kenney-interface-sounds` / `Audio/minimize_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_charge.ogg` | `kenney-interface-sounds` / `Audio/maximize_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_low_battery.ogg` | `kenney-interface-sounds` / `Audio/error_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 
 ### 字体（`assets/fonts/`）
 
 | 文件 | 来源 Pack 与说明 | 作者 | 来源 URL | 许可证 |
 |---|---|---|---|---|
-| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 343 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
+| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 390 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
 | `assets/fonts/OFL.txt` | SIL Open Font License 1.1 全文声明 | SIL International / Google Fonts | https://github.com/google/fonts/raw/main/ofl/notosanssc/OFL.txt | OFL |
 
 ## 发布前检查
 
-- [x] 每项代码与 58 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
+- [x] 每项代码与 62 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
 - [x] 全部第三方素材均为白名单 CC0 1.0 / SIL OFL 1.1 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
 - [x] `LICENSE`（MIT）与 `assets/fonts/OFL.txt`（SIL OFL 1.1）随仓库提交
 - [x] 无外部 CDN 与运行时外链

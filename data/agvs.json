@@ -2,23 +2,37 @@
   "default_type": "standard",
   "agv": {
     "id": "standard",
-    "name": "Standard AGV Carrier",
+    "name": "标准搬运 AGV",
     "cost": 100,
     "speed_cells_per_sec": 3.4,
     "pickup_duration": 0.45,
     "dropoff_duration": 0.35,
     "max_count": 24,
+    "battery_max": 100.0,
+    "drain_move_per_sec": 2.2,
+    "drain_carry_per_sec": 3.6,
+    "drain_idle_per_sec": 0.15,
+    "low_battery_threshold": 28.0,
+    "resume_battery_threshold": 95.0,
+    "depleted_speed_multiplier": 0.38,
     "body_color": "#f97316",
     "busy_color": "#fbbf24"
   },
   "types": {
     "standard": {
-      "name": "Standard AGV Carrier",
+      "name": "标准搬运 AGV",
       "cost": 100,
       "speed_cells_per_sec": 3.4,
       "pickup_duration": 0.45,
       "dropoff_duration": 0.35,
-      "max_count": 24
+      "max_count": 24,
+      "battery_max": 100.0,
+      "drain_move_per_sec": 2.2,
+      "drain_carry_per_sec": 3.6,
+      "drain_idle_per_sec": 0.15,
+      "low_battery_threshold": 28.0,
+      "resume_battery_threshold": 95.0,
+      "depleted_speed_multiplier": 0.38
     }
   }
 }

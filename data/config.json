@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "files": {
     "buildings": "res://data/buildings.json",
     "agvs": "res://data/agvs.json",
@@ -12,6 +12,22 @@
     "timeout_penalty": 25,
     "shelf_bonus": 12,
     "pick_station_bonus": 10,
-    "demolish_refund_ratio": 0.5
+    "demolish_refund_ratio": 0.5,
+    "bankruptcy_line": 0,
+    "upkeep_interval_sec": 30.0,
+    "facility_upkeep_base": 10,
+    "agv_upkeep_per_unit": 6,
+    "building_upkeep_per_unit": 1
+  },
+  "scheduler": {
+    "distance_weight": 1.0,
+    "urgency_weight": 22.0,
+    "urgent_threshold_sec": 12.0,
+    "urgent_bonus": 16.0,
+    "packed_priority_bonus": 18.0,
+    "restock_base_priority": 6.0,
+    "yield_repath_sec": 0.45,
+    "yield_max_wait_sec": 1.4,
+    "congestion_cell_penalty": 8.0
   }
 }

@@ -26,6 +26,7 @@
       "walkable": true,
       "demolishable": true,
       "capacity": 1,
+      "charge_rate_per_sec": 22.0,
       "color": "#059669"
     },
     "inbound": {

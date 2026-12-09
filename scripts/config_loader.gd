@@ -30,6 +30,26 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"shelf_bonus": _valid_int(econ_raw, "shelf_bonus", int(econ_def["shelf_bonus"]), 0, 10000, warnings),
 		"pick_station_bonus": _valid_int(econ_raw, "pick_station_bonus", int(econ_def["pick_station_bonus"]), 0, 10000, warnings),
 		"demolish_refund_ratio": _valid_float(econ_raw, "demolish_refund_ratio", float(econ_def["demolish_refund_ratio"]), 0.0, 1.0, warnings),
+		"bankruptcy_line": _valid_int(econ_raw, "bankruptcy_line", int(econ_def["bankruptcy_line"]), -100000, 10000, warnings),
+		"upkeep_interval_sec": _valid_float(econ_raw, "upkeep_interval_sec", float(econ_def["upkeep_interval_sec"]), 5.0, 300.0, warnings),
+		"facility_upkeep_base": _valid_int(econ_raw, "facility_upkeep_base", int(econ_def["facility_upkeep_base"]), 0, 10000, warnings),
+		"agv_upkeep_per_unit": _valid_int(econ_raw, "agv_upkeep_per_unit", int(econ_def["agv_upkeep_per_unit"]), 0, 1000, warnings),
+		"building_upkeep_per_unit": _valid_int(econ_raw, "building_upkeep_per_unit", int(econ_def["building_upkeep_per_unit"]), 0, 1000, warnings),
+	}
+
+	# 1b. Scheduler & avoidance parameters (M1-4)
+	var sched_raw: Dictionary = root_cfg.get("scheduler", {}) if typeof(root_cfg.get("scheduler")) == TYPE_DICTIONARY else {}
+	var sched_def: Dictionary = defaults["scheduler"]
+	var scheduler := {
+		"distance_weight": _valid_float(sched_raw, "distance_weight", float(sched_def["distance_weight"]), 0.1, 20.0, warnings),
+		"urgency_weight": _valid_float(sched_raw, "urgency_weight", float(sched_def["urgency_weight"]), 0.0, 200.0, warnings),
+		"urgent_threshold_sec": _valid_float(sched_raw, "urgent_threshold_sec", float(sched_def["urgent_threshold_sec"]), 1.0, 120.0, warnings),
+		"urgent_bonus": _valid_float(sched_raw, "urgent_bonus", float(sched_def["urgent_bonus"]), 0.0, 200.0, warnings),
+		"packed_priority_bonus": _valid_float(sched_raw, "packed_priority_bonus", float(sched_def["packed_priority_bonus"]), 0.0, 200.0, warnings),
+		"restock_base_priority": _valid_float(sched_raw, "restock_base_priority", float(sched_def["restock_base_priority"]), 0.0, 100.0, warnings),
+		"yield_repath_sec": _valid_float(sched_raw, "yield_repath_sec", float(sched_def["yield_repath_sec"]), 0.1, 5.0, warnings),
+		"yield_max_wait_sec": _valid_float(sched_raw, "yield_max_wait_sec", float(sched_def["yield_max_wait_sec"]), 0.3, 10.0, warnings),
+		"congestion_cell_penalty": _valid_float(sched_raw, "congestion_cell_penalty", float(sched_def["congestion_cell_penalty"]), 1.0, 50.0, warnings),
 	}
 
 	# 2. Buildings (external file or inline)
@@ -107,11 +127,12 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 	var validated_map := _validate_map(map_raw, defaults, warnings)
 
 	var merged := {
-		"version": str(root_cfg.get("version", "0.2.0")),
+		"version": str(root_cfg.get("version", "0.4.0")),
 		"map_id": str(validated_map["id"]),
 		"map_name": str(validated_map["name"]),
 		"grid": validated_map["grid"],
 		"economy": econ,
+		"scheduler": scheduler,
 		"buildings": buildings,
 		"agv": agv,
 		"orders": orders,
@@ -187,6 +208,8 @@ static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Arr
 			item["replenish_interval"] = _valid_float(src_b, "replenish_interval", float(def_b.get("replenish_interval", 2.8)), 0.3, 60.0, warnings)
 		if def_b.has("service_duration") or src_b.has("service_duration"):
 			item["service_duration"] = _valid_float(src_b, "service_duration", float(def_b.get("service_duration", 0.6)), 0.1, 30.0, warnings)
+		if def_b.has("charge_rate_per_sec") or src_b.has("charge_rate_per_sec"):
+			item["charge_rate_per_sec"] = _valid_float(src_b, "charge_rate_per_sec", float(def_b.get("charge_rate_per_sec", 22.0)), 1.0, 200.0, warnings)
 		out[bkey] = item
 	return out
 
@@ -194,12 +217,19 @@ static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Arr
 static func _validate_agv(raw: Dictionary, def_a: Dictionary, warnings: Array[String]) -> Dictionary:
 	return {
 		"id": str(raw.get("id", "standard")),
-		"name": str(raw.get("name", "Standard AGV Carrier")),
+		"name": str(raw.get("name", "标准搬运 AGV")),
 		"cost": _valid_int(raw, "cost", int(def_a["cost"]), 1, 100000, warnings),
 		"speed_cells_per_sec": _valid_float(raw, "speed_cells_per_sec", float(def_a["speed_cells_per_sec"]), 0.5, 30.0, warnings),
 		"pickup_duration": _valid_float(raw, "pickup_duration", float(def_a["pickup_duration"]), 0.05, 10.0, warnings),
 		"dropoff_duration": _valid_float(raw, "dropoff_duration", float(def_a["dropoff_duration"]), 0.05, 10.0, warnings),
 		"max_count": _valid_int(raw, "max_count", int(def_a["max_count"]), 1, 256, warnings),
+		"battery_max": _valid_float(raw, "battery_max", float(def_a["battery_max"]), 20.0, 1000.0, warnings),
+		"drain_move_per_sec": _valid_float(raw, "drain_move_per_sec", float(def_a["drain_move_per_sec"]), 0.0, 50.0, warnings),
+		"drain_carry_per_sec": _valid_float(raw, "drain_carry_per_sec", float(def_a["drain_carry_per_sec"]), 0.0, 50.0, warnings),
+		"drain_idle_per_sec": _valid_float(raw, "drain_idle_per_sec", float(def_a["drain_idle_per_sec"]), 0.0, 20.0, warnings),
+		"low_battery_threshold": _valid_float(raw, "low_battery_threshold", float(def_a["low_battery_threshold"]), 5.0, 80.0, warnings),
+		"resume_battery_threshold": _valid_float(raw, "resume_battery_threshold", float(def_a["resume_battery_threshold"]), 50.0, 100.0, warnings),
+		"depleted_speed_multiplier": _valid_float(raw, "depleted_speed_multiplier", float(def_a["depleted_speed_multiplier"]), 0.1, 1.0, warnings),
 	}
 
 
@@ -297,6 +327,22 @@ static func build_default_config() -> Dictionary:
 			"shelf_bonus": 12,
 			"pick_station_bonus": 8,
 			"demolish_refund_ratio": 0.5,
+			"bankruptcy_line": 0,
+			"upkeep_interval_sec": 30.0,
+			"facility_upkeep_base": 10,
+			"agv_upkeep_per_unit": 6,
+			"building_upkeep_per_unit": 1,
+		},
+		"scheduler": {
+			"distance_weight": 1.0,
+			"urgency_weight": 22.0,
+			"urgent_threshold_sec": 12.0,
+			"urgent_bonus": 16.0,
+			"packed_priority_bonus": 18.0,
+			"restock_base_priority": 6.0,
+			"yield_repath_sec": 0.45,
+			"yield_max_wait_sec": 1.4,
+			"congestion_cell_penalty": 8.0,
 		},
 		"orders": {
 			"spawn_interval": 4.2,
@@ -315,18 +361,25 @@ static func build_default_config() -> Dictionary:
 		"buildings": {
 			"shelf": {"tile_id": 1, "name": "Storage Shelf", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},
 			"pick_station": {"tile_id": 2, "name": "Pick Station", "cost": 80, "walkable": true, "demolishable": true, "capacity": 3, "pack_duration": 2.2, "color": "#7c3aed"},
-			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 1, "color": "#059669"},
+			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 1, "charge_rate_per_sec": 22.0, "color": "#059669"},
 			"inbound": {"tile_id": 4, "name": "Inbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 4, "replenish_interval": 2.8, "service_duration": 0.55, "color": "#0284c7"},
 			"outbound": {"tile_id": 5, "name": "Outbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 1, "service_duration": 0.70, "color": "#d97706"},
 		},
 		"agv": {
 			"id": "standard",
-			"name": "Standard AGV Carrier",
+			"name": "标准搬运 AGV",
 			"cost": 100,
 			"speed_cells_per_sec": 3.4,
 			"pickup_duration": 0.45,
 			"dropoff_duration": 0.35,
 			"max_count": 24,
+			"battery_max": 100.0,
+			"drain_move_per_sec": 2.2,
+			"drain_carry_per_sec": 3.6,
+			"drain_idle_per_sec": 0.15,
+			"low_battery_threshold": 28.0,
+			"resume_battery_threshold": 95.0,
+			"depleted_speed_multiplier": 0.38,
 		},
 		"initial_layout": {
 			"inbound": [[0, 3], [0, 8]],
