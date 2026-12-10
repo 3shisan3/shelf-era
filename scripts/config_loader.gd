@@ -112,6 +112,40 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		warnings.append("Orders section missing; using defaults.")
 	var orders := _validate_orders(ord_raw, defaults["orders"], warnings)
 
+	# 4b. Upgrades config (M2-4: external file or inline)
+	var upg_file_data: Dictionary = {}
+	if files_cfg.has("upgrades"):
+		var u_path := str(files_cfg["upgrades"])
+		var u_res := _read_json_dict(u_path)
+		if bool(u_res["ok"]):
+			upg_file_data = u_res["data"]
+		else:
+			used_fallback = true
+			warnings.append("Upgrades fallback (%s): %s" % [u_path, str(u_res["error"])])
+	elif typeof(root_cfg.get("upgrades")) == TYPE_DICTIONARY:
+		upg_file_data = {"upgrades": root_cfg["upgrades"], "upgrade_order": root_cfg.get("upgrade_order", [])}
+	else:
+		used_fallback = true
+		warnings.append("Upgrades section missing; using defaults.")
+	var upgrades_res := _validate_upgrades(upg_file_data, defaults["upgrades"], defaults["upgrade_order"], warnings)
+
+	# 4c. Peak / Random Events config (M2-6: external file or inline)
+	var ev_raw: Dictionary = {}
+	if files_cfg.has("events"):
+		var e_path := str(files_cfg["events"])
+		var e_res := _read_json_dict(e_path)
+		if bool(e_res["ok"]) and typeof(e_res["data"].get("events")) == TYPE_DICTIONARY:
+			ev_raw = e_res["data"]["events"]
+		else:
+			used_fallback = true
+			warnings.append("Events fallback (%s): %s" % [e_path, str(e_res["error"])])
+	elif typeof(root_cfg.get("events")) == TYPE_DICTIONARY:
+		ev_raw = root_cfg["events"]
+	else:
+		used_fallback = true
+		warnings.append("Events section missing; using defaults.")
+	var events_cfg := _validate_events(ev_raw, defaults["events"], warnings)
+
 	# 5. Map layout + grid (external map file or inline)
 	var map_raw: Dictionary = {}
 	var map_path := map_override_path if map_override_path != "" else str(files_cfg.get("default_map", ""))
@@ -137,11 +171,12 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 	var maps_list := _validate_maps_registry(root_cfg.get("maps", []), defaults["maps"], warnings)
 
 	var merged := {
-		"version": str(root_cfg.get("version", "0.5.0")),
+		"version": str(root_cfg.get("version", "0.6.0")),
 		"map_id": str(validated_map["id"]),
 		"map_name": str(validated_map["name"]),
 		"maps": maps_list,
 		"grid": validated_map["grid"],
+		"expansion_zones": validated_map["expansion_zones"],
 		"economy": econ,
 		"scheduler": scheduler,
 		"buildings": buildings,
@@ -151,6 +186,9 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"agv_default_type": agv_default_type,
 		"agv_max_count": agv_max_count,
 		"orders": orders,
+		"upgrades": upgrades_res["upgrades"],
+		"upgrade_order": upgrades_res["order"],
+		"events": events_cfg,
 		"initial_layout": validated_map["initial_layout"],
 	}
 
@@ -317,6 +355,62 @@ static func _validate_orders(raw: Dictionary, def_o: Dictionary, warnings: Array
 		warnings.append("Orders SKUs empty or invalid; using default SKUs.")
 		skus_out = def_o["skus"].duplicate(true)
 
+	# M2-5: Validate 4+ differentiated order types
+	var def_types: Dictionary = def_o.get("types", {})
+	var raw_types: Dictionary = raw.get("types", {}) if typeof(raw.get("types")) == TYPE_DICTIONARY else {}
+	var types_out: Dictionary = {}
+	var type_order: Array = []
+	var raw_order: Variant = raw.get("type_order", [])
+	var keys_to_load: Array[String] = []
+	if raw_types.is_empty():
+		for tk in def_o.get("type_order", ["normal", "express", "bulk", "fragile"]):
+			var ks := str(tk)
+			if def_types.has(ks):
+				types_out[ks] = def_types[ks].duplicate(true)
+				type_order.append(ks)
+	else:
+		if typeof(raw_order) == TYPE_ARRAY:
+			for k in raw_order:
+				var ks := str(k)
+				if raw_types.has(ks) and not keys_to_load.has(ks):
+					keys_to_load.append(ks)
+		for k in raw_types.keys():
+			var ks := str(k)
+			if not keys_to_load.has(ks):
+				keys_to_load.append(ks)
+		var std_def: Dictionary = def_types.get("normal", {})
+		for tk in keys_to_load:
+			var src_t: Variant = raw_types[tk]
+			if typeof(src_t) != TYPE_DICTIONARY:
+				continue
+			var dt: Dictionary = def_types.get(tk, std_def)
+			types_out[tk] = {
+				"id": tk,
+				"name": str(src_t.get("name", dt.get("name", tk))),
+				"badge": str(src_t.get("badge", dt.get("badge", tk))),
+				"color": str(src_t.get("color", dt.get("color", "#38bdf8"))),
+				"weight": _valid_int(src_t, "weight", int(dt.get("weight", 20)), 1, 1000, warnings),
+				"quantity": _valid_int(src_t, "quantity", int(dt.get("quantity", 1)), 1, 10, warnings),
+				"deadline_mult": _valid_float(src_t, "deadline_mult", float(dt.get("deadline_mult", 1.0)), 0.25, 4.0, warnings),
+				"reward_mult": _valid_float(src_t, "reward_mult", float(dt.get("reward_mult", 1.0)), 0.3, 10.0, warnings),
+				"penalty_mult": _valid_float(src_t, "penalty_mult", float(dt.get("penalty_mult", 1.0)), 0.2, 10.0, warnings),
+				"pack_time_mult": _valid_float(src_t, "pack_time_mult", float(dt.get("pack_time_mult", 1.0)), 0.3, 4.0, warnings),
+				"agv_speed_mult": _valid_float(src_t, "agv_speed_mult", float(dt.get("agv_speed_mult", 1.0)), 0.4, 2.0, warnings),
+				"early_bonus_ratio": _valid_float(src_t, "early_bonus_ratio", float(dt.get("early_bonus_ratio", 0.0)), 0.0, 2.0, warnings),
+				"early_threshold_ratio": _valid_float(src_t, "early_threshold_ratio", float(dt.get("early_threshold_ratio", 0.35)), 0.05, 0.9, warnings),
+				"priority_bonus": _valid_float(src_t, "priority_bonus", float(dt.get("priority_bonus", 0.0)), 0.0, 100.0, warnings),
+				"desc": str(src_t.get("desc", dt.get("desc", ""))),
+			}
+			type_order.append(tk)
+
+	var init_types: Array = []
+	var raw_init: Variant = raw.get("initial_types", def_o.get("initial_types", ["normal", "express", "fragile"]))
+	if typeof(raw_init) == TYPE_ARRAY:
+		for t in raw_init:
+			var ts := str(t)
+			if types_out.has(ts):
+				init_types.append(ts)
+
 	return {
 		"spawn_interval": _valid_float(raw, "spawn_interval", float(def_o["spawn_interval"]), 0.5, 120.0, warnings),
 		"max_active": _valid_int(raw, "max_active", int(def_o["max_active"]), 1, 50, warnings),
@@ -325,7 +419,125 @@ static func _validate_orders(raw: Dictionary, def_o: Dictionary, warnings: Array
 		"reward_variance": _valid_int(raw, "reward_variance", int(def_o["reward_variance"]), 0, 10000, warnings),
 		"base_deadline": _valid_float(raw, "base_deadline", float(def_o["base_deadline"]), 5.0, 600.0, warnings),
 		"deadline_variance": _valid_float(raw, "deadline_variance", float(def_o["deadline_variance"]), 0.0, 300.0, warnings),
+		"type_order": type_order,
+		"initial_types": init_types,
+		"types": types_out,
 		"skus": skus_out,
+	}
+
+
+static func _validate_upgrades(file_data: Dictionary, def_upgrades: Dictionary, def_order: Array, warnings: Array[String]) -> Dictionary:
+	var raw_upgs: Dictionary = file_data.get("upgrades", {}) if typeof(file_data.get("upgrades")) == TYPE_DICTIONARY else {}
+	var out_upgs: Dictionary = {}
+	var out_order: Array = []
+	var raw_order: Variant = file_data.get("upgrade_order", def_order)
+	var keys_to_load: Array[String] = []
+	if raw_upgs.is_empty():
+		for uk in def_order:
+			var ks := str(uk)
+			if def_upgrades.has(ks):
+				out_upgs[ks] = def_upgrades[ks].duplicate(true)
+				out_order.append(ks)
+		return {"upgrades": out_upgs, "order": out_order}
+
+	if typeof(raw_order) == TYPE_ARRAY:
+		for k in raw_order:
+			var ks := str(k)
+			if raw_upgs.has(ks) and not keys_to_load.has(ks):
+				keys_to_load.append(ks)
+	for k in raw_upgs.keys():
+		var ks := str(k)
+		if not keys_to_load.has(ks):
+			keys_to_load.append(ks)
+
+	for uk in keys_to_load:
+		var src: Variant = raw_upgs[uk]
+		if typeof(src) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = def_upgrades.get(uk, {})
+		var max_lv := _valid_int(src, "max_level", int(d.get("max_level", 3)), 1, 10, warnings)
+		var costs_arr: Array[int] = []
+		var raw_costs: Variant = src.get("costs", d.get("costs", [120, 240, 360]))
+		if typeof(raw_costs) == TYPE_ARRAY:
+			for c in raw_costs:
+				costs_arr.append(maxi(10, int(c)))
+		while costs_arr.size() < max_lv:
+			var last_c := costs_arr[costs_arr.size() - 1] if costs_arr.size() > 0 else 120
+			costs_arr.append(int(round(float(last_c) * 1.6)))
+		out_upgs[uk] = {
+			"id": uk,
+			"name": str(src.get("name", d.get("name", uk))),
+			"short_name": str(src.get("short_name", d.get("short_name", uk))),
+			"icon": str(src.get("icon", d.get("icon", "ico_upgrade"))),
+			"max_level": max_lv,
+			"costs": costs_arr,
+			"bonus_slots_per_level": _valid_int(src, "bonus_slots_per_level", int(d.get("bonus_slots_per_level", 0)), 0, 16, warnings),
+			"speed_bonus_per_level": _valid_float(src, "speed_bonus_per_level", float(d.get("speed_bonus_per_level", 0.0)), 0.0, 2.0, warnings),
+			"extra_slots_from_level": _valid_int(src, "extra_slots_from_level", int(d.get("extra_slots_from_level", 99)), 1, 99, warnings),
+			"battery_bonus_per_level": _valid_float(src, "battery_bonus_per_level", float(d.get("battery_bonus_per_level", 0.0)), 0.0, 2.0, warnings),
+			"charge_rate_bonus_per_level": _valid_float(src, "charge_rate_bonus_per_level", float(d.get("charge_rate_bonus_per_level", 0.0)), 0.0, 2.0, warnings),
+			"desc": str(src.get("desc", d.get("desc", ""))),
+		}
+		out_order.append(uk)
+
+	if out_upgs.is_empty():
+		return {"upgrades": def_upgrades.duplicate(true), "order": def_order.duplicate(true)}
+	return {"upgrades": out_upgs, "order": out_order}
+
+
+static func _validate_events(raw: Dictionary, def_e: Dictionary, warnings: Array[String]) -> Dictionary:
+	var def_types: Dictionary = def_e.get("types", {})
+	var raw_types: Dictionary = raw.get("types", {}) if typeof(raw.get("types")) == TYPE_DICTIONARY else {}
+	var types_out: Dictionary = {}
+	var cycle_order: Array = []
+
+	if raw_types.is_empty():
+		types_out = def_types.duplicate(true)
+		cycle_order = def_e.get("cycle_order", ["promo_surge", "maintenance_zone", "rush_sprint"]).duplicate(true)
+	else:
+		for ek in raw_types.keys():
+			var ks := str(ek)
+			var src: Variant = raw_types[ek]
+			if typeof(src) != TYPE_DICTIONARY:
+				continue
+			var dt: Dictionary = def_types.get(ks, {})
+			types_out[ks] = {
+				"id": ks,
+				"name": str(src.get("name", dt.get("name", ks))),
+				"short_name": str(src.get("short_name", dt.get("short_name", ks))),
+				"color": str(src.get("color", dt.get("color", "#f97316"))),
+				"icon": str(src.get("icon", dt.get("icon", "ico_rush"))),
+				"duration_sec": _valid_float(src, "duration_sec", float(dt.get("duration_sec", 24.0)), 5.0, 180.0, warnings),
+				"spawn_interval_mult": _valid_float(src, "spawn_interval_mult", float(dt.get("spawn_interval_mult", 1.0)), 0.2, 3.0, warnings),
+				"extra_max_active": _valid_int(src, "extra_max_active", int(dt.get("extra_max_active", 0)), 0, 12, warnings),
+				"reward_bonus_ratio": _valid_float(src, "reward_bonus_ratio", float(dt.get("reward_bonus_ratio", 0.0)), 0.0, 2.0, warnings),
+				"immediate_express_count": _valid_int(src, "immediate_express_count", int(dt.get("immediate_express_count", 0)), 0, 6, warnings),
+				"express_weight_mult": _valid_float(src, "express_weight_mult", float(dt.get("express_weight_mult", 1.0)), 0.1, 10.0, warnings),
+				"fragile_weight_mult": _valid_float(src, "fragile_weight_mult", float(dt.get("fragile_weight_mult", 1.0)), 0.1, 10.0, warnings),
+				"zone_width": _valid_int(src, "zone_width", int(dt.get("zone_width", 2)), 1, 6, warnings),
+				"zone_height": _valid_int(src, "zone_height", int(dt.get("zone_height", 2)), 1, 6, warnings),
+				"require_zero_timeouts": bool(src.get("require_zero_timeouts", dt.get("require_zero_timeouts", false))),
+				"target_orders": _valid_int(src, "target_orders", int(dt.get("target_orders", 3)), 1, 30, warnings),
+				"completion_bonus_gold": _valid_int(src, "completion_bonus_gold", int(dt.get("completion_bonus_gold", 150)), 0, 10000, warnings),
+				"preview_desc": str(src.get("preview_desc", dt.get("preview_desc", ""))),
+				"active_desc": str(src.get("active_desc", dt.get("active_desc", ""))),
+			}
+		var raw_cycle: Variant = raw.get("cycle_order", [])
+		if typeof(raw_cycle) == TYPE_ARRAY:
+			for c in raw_cycle:
+				var cs := str(c)
+				if types_out.has(cs) and not cycle_order.has(cs):
+					cycle_order.append(cs)
+		for ks in types_out.keys():
+			if not cycle_order.has(str(ks)):
+				cycle_order.append(str(ks))
+
+	return {
+		"initial_delay_sec": _valid_float(raw, "initial_delay_sec", float(def_e.get("initial_delay_sec", 10.0)), 1.0, 300.0, warnings),
+		"interval_sec": _valid_float(raw, "interval_sec", float(def_e.get("interval_sec", 38.0)), 5.0, 300.0, warnings),
+		"preview_duration_sec": _valid_float(raw, "preview_duration_sec", float(def_e.get("preview_duration_sec", 7.0)), 1.0, 60.0, warnings),
+		"cycle_order": cycle_order,
+		"types": types_out,
 	}
 
 
@@ -372,10 +584,13 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 		warnings.append("Map missing valid starter_agvs; spawning 1 near inbound.")
 		agvs = [[clampi(1, 0, w - 1), int(inbounds[0][1]), "standard"]]
 
+	var zones := _validate_expansion_zones(raw.get("expansion_zones", []), w, h, warnings)
+
 	return {
 		"id": str(raw.get("id", "starter_warehouse")),
 		"name": str(raw.get("name", "Starter Fulfillment Hub")),
 		"grid": {"width": w, "height": h, "cell_size": cs},
+		"expansion_zones": zones,
 		"initial_layout": {
 			"inbound": inbounds,
 			"outbound": outbounds,
@@ -387,6 +602,34 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 			"starter_agvs": agvs,
 		},
 	}
+
+
+static func _validate_expansion_zones(raw_zones: Variant, w: int, h: int, warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_zones) != TYPE_ARRAY:
+		return out
+	for z in raw_zones:
+		if typeof(z) != TYPE_DICTIONARY:
+			continue
+		var zid := str(z.get("id", ""))
+		var r: Variant = z.get("rect", [])
+		if zid == "" or typeof(r) != TYPE_ARRAY or r.size() < 4:
+			continue
+		var rx := int(r[0])
+		var ry := int(r[1])
+		var rw := int(r[2])
+		var rh := int(r[3])
+		if rx < 0 or ry < 0 or rw <= 0 or rh <= 0 or rx + rw > w or ry + rh > h:
+			warnings.append("Expansion zone '%s' rect out of bounds (%dx%d); skipped." % [zid, w, h])
+			continue
+		out.append({
+			"id": zid,
+			"name": str(z.get("name", zid)),
+			"cost": _valid_int(z, "cost", 180, 10, 100000, warnings),
+			"rect": [rx, ry, rw, rh],
+			"desc": str(z.get("desc", "")),
+		})
+	return out
 
 
 static func _validate_conveyor_list(raw_list: Variant, w: int, h: int, warnings: Array[String]) -> Array:
@@ -495,11 +738,38 @@ static func build_default_config() -> Dictionary:
 			"reward_variance": 15,
 			"base_deadline": 26.0,
 			"deadline_variance": 8.0,
+			"type_order": ["normal", "express", "bulk", "fragile"],
+			"initial_types": ["normal", "express", "fragile"],
+			"types": {
+				"normal": {"id": "normal", "name": "普通件", "badge": "普通", "color": "#38bdf8", "weight": 44, "quantity": 1, "deadline_mult": 1.0, "reward_mult": 1.0, "penalty_mult": 1.0, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "priority_bonus": 0.0, "desc": "标准履约订单"},
+				"express": {"id": "express", "name": "加急短时单", "badge": "加急", "color": "#f97316", "weight": 22, "quantity": 1, "deadline_mult": 0.62, "reward_mult": 1.45, "penalty_mult": 1.5, "pack_time_mult": 0.85, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.25, "early_threshold_ratio": 0.35, "priority_bonus": 18.0, "desc": "短时高优订单"},
+				"bulk": {"id": "bulk", "name": "大宗批量单", "badge": "大宗", "color": "#22c55e", "weight": 18, "quantity": 3, "deadline_mult": 1.50, "reward_mult": 2.25, "penalty_mult": 1.4, "pack_time_mult": 0.90, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.12, "early_threshold_ratio": 0.30, "priority_bonus": 8.0, "desc": "3件大宗批次"},
+				"fragile": {"id": "fragile", "name": "易碎温控单", "badge": "温控", "color": "#c084fc", "weight": 16, "quantity": 1, "deadline_mult": 0.86, "reward_mult": 2.0, "penalty_mult": 2.0, "pack_time_mult": 1.35, "agv_speed_mult": 0.85, "early_bonus_ratio": 0.20, "early_threshold_ratio": 0.30, "priority_bonus": 12.0, "desc": "高价易碎/冷链件"},
+			},
 			"skus": [
-				{"id": "elec", "label": "ELEC", "color": "#38bdf8"},
-				{"id": "pack", "label": "PACK", "color": "#f59e0b"},
-				{"id": "part", "label": "PART", "color": "#34d399"},
+				{"id": "elec", "label": "电子", "color": "#38bdf8"},
+				{"id": "pack", "label": "日用", "color": "#f59e0b"},
+				{"id": "part", "label": "零件", "color": "#34d399"},
+				{"id": "med", "label": "医药", "color": "#fb7185"},
 			],
+		},
+		"upgrade_order": ["shelf_capacity", "pick_speed", "agv_speed", "agv_battery"],
+		"upgrades": {
+			"shelf_capacity": {"id": "shelf_capacity", "name": "货架扩容改造", "short_name": "货架扩容", "icon": "shelf_icon", "max_level": 3, "costs": [120, 220, 360], "bonus_slots_per_level": 2, "desc": "每级货架储位+2"},
+			"pick_speed": {"id": "pick_speed", "name": "拣货站高速打包", "short_name": "拣货提速", "icon": "pick_icon", "max_level": 3, "costs": [140, 260, 420], "speed_bonus_per_level": 0.25, "extra_slots_from_level": 2, "desc": "每级打包提速+25%"},
+			"agv_speed": {"id": "agv_speed", "name": "AGV 伺服驱动提速", "short_name": "AGV 提速", "icon": "agv_fast", "max_level": 3, "costs": [150, 280, 440], "speed_bonus_per_level": 0.15, "desc": "全车队移速每级+15%"},
+			"agv_battery": {"id": "agv_battery", "name": "高密度电池与快充", "short_name": "电池扩容", "icon": "ico_power", "max_level": 3, "costs": [130, 240, 380], "battery_bonus_per_level": 0.25, "charge_rate_bonus_per_level": 0.20, "desc": "电池容量每级+25%，快充+20%"},
+		},
+		"events": {
+			"initial_delay_sec": 10.0,
+			"interval_sec": 38.0,
+			"preview_duration_sec": 7.0,
+			"cycle_order": ["promo_surge", "maintenance_zone", "rush_sprint"],
+			"types": {
+				"promo_surge": {"id": "promo_surge", "name": "大促爆单潮", "short_name": "大促爆单", "color": "#f97316", "icon": "ico_rush", "duration_sec": 26.0, "spawn_interval_mult": 0.48, "extra_max_active": 3, "reward_bonus_ratio": 0.30, "target_orders": 4, "completion_bonus_gold": 160, "preview_desc": "订单涌入提速2倍", "active_desc": "大促爆单潮进行中"},
+				"maintenance_zone": {"id": "maintenance_zone", "name": "临时检修禁行区", "short_name": "检修禁行", "color": "#eab308", "icon": "ico_wrench", "duration_sec": 22.0, "zone_width": 2, "zone_height": 2, "require_zero_timeouts": true, "target_orders": 2, "completion_bonus_gold": 130, "preview_desc": "局部通道封闭检修", "active_desc": "检修禁行区已封闭"},
+				"rush_sprint": {"id": "rush_sprint", "name": "急单冲刺挑战", "short_name": "急单冲刺", "color": "#ec4899", "icon": "ico_star", "duration_sec": 24.0, "spawn_interval_mult": 0.68, "extra_max_active": 2, "immediate_express_count": 2, "express_weight_mult": 3.5, "fragile_weight_mult": 2.2, "reward_bonus_ratio": 0.25, "target_orders": 3, "completion_bonus_gold": 180, "preview_desc": "高价急单集中来袭", "active_desc": "急单冲刺挑战中"},
+			},
 		},
 		"buildings": {
 			"shelf": {"tile_id": 1, "name": "存储货架", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},

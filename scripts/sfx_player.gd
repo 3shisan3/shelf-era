@@ -13,6 +13,9 @@ const SFX_FILES := {
 	"gameover": "res://assets/audio/sfx_gameover.ogg",
 	"charge": "res://assets/audio/sfx_charge.ogg",
 	"low_battery": "res://assets/audio/sfx_low_battery.ogg",
+	"upgrade": "res://assets/audio/sfx_upgrade.ogg",
+	"event_warn": "res://assets/audio/sfx_event_warn.ogg",
+	"event_reward": "res://assets/audio/sfx_event_reward.ogg",
 }
 
 const POOL_SIZE := 6

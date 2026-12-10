@@ -1,0 +1,47 @@
+{
+  "upgrade_order": ["shelf_capacity", "pick_speed", "agv_speed", "agv_battery"],
+  "upgrades": {
+    "shelf_capacity": {
+      "id": "shelf_capacity",
+      "name": "货架扩容改造",
+      "short_name": "货架扩容",
+      "icon": "shelf_icon",
+      "max_level": 3,
+      "costs": [120, 220, 360],
+      "bonus_slots_per_level": 2,
+      "desc": "每级为全仓存储货架增加 +2 储位（4→6→8→10 格）"
+    },
+    "pick_speed": {
+      "id": "pick_speed",
+      "name": "拣货站高速打包",
+      "short_name": "拣货提速",
+      "icon": "pick_icon",
+      "max_level": 3,
+      "costs": [140, 260, 420],
+      "speed_bonus_per_level": 0.25,
+      "extra_slots_from_level": 2,
+      "desc": "每级打包速率 +25%，Lv.2 起同步扩充打包工位（3→4→5）"
+    },
+    "agv_speed": {
+      "id": "agv_speed",
+      "name": "AGV 伺服驱动提速",
+      "short_name": "AGV 提速",
+      "icon": "agv_fast",
+      "max_level": 3,
+      "costs": [150, 280, 440],
+      "speed_bonus_per_level": 0.15,
+      "desc": "全车队移动速度每级 +15%（标准/高速/重载全车型生效）"
+    },
+    "agv_battery": {
+      "id": "agv_battery",
+      "name": "高密度电池与快充",
+      "short_name": "电池扩容",
+      "icon": "ico_power",
+      "max_level": 3,
+      "costs": [130, 240, 380],
+      "battery_bonus_per_level": 0.25,
+      "charge_rate_bonus_per_level": 0.20,
+      "desc": "全车队电池容量每级 +25%，充电桩速率同步 +20%"
+    }
+  }
+}

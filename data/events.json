@@ -1,0 +1,58 @@
+{
+  "events": {
+    "initial_delay_sec": 10.0,
+    "interval_sec": 38.0,
+    "preview_duration_sec": 7.0,
+    "cycle_order": ["promo_surge", "maintenance_zone", "rush_sprint"],
+    "types": {
+      "promo_surge": {
+        "id": "promo_surge",
+        "name": "大促爆单潮",
+        "short_name": "大促爆单",
+        "color": "#f97316",
+        "icon": "ico_rush",
+        "duration_sec": 26.0,
+        "spawn_interval_mult": 0.48,
+        "extra_max_active": 3,
+        "reward_bonus_ratio": 0.30,
+        "target_orders": 4,
+        "completion_bonus_gold": 160,
+        "preview_desc": "订单涌入提速 2 倍，活动期交单 +30% 奖金",
+        "active_desc": "大促爆单潮进行中：完成目标订单领取结算奖励！"
+      },
+      "maintenance_zone": {
+        "id": "maintenance_zone",
+        "name": "临时检修禁行区",
+        "short_name": "检修禁行",
+        "color": "#eab308",
+        "icon": "ico_wrench",
+        "duration_sec": 22.0,
+        "zone_width": 2,
+        "zone_height": 2,
+        "require_zero_timeouts": true,
+        "target_orders": 2,
+        "completion_bonus_gold": 130,
+        "preview_desc": "局部通道将封闭检修，机器人需自动绕行",
+        "active_desc": "检修区已封闭：保持 0 超时并交付目标单领取安全奖！"
+      },
+      "rush_sprint": {
+        "id": "rush_sprint",
+        "name": "急单冲刺挑战",
+        "short_name": "急单冲刺",
+        "color": "#ec4899",
+        "icon": "ico_star",
+        "duration_sec": 24.0,
+        "spawn_interval_mult": 0.68,
+        "extra_max_active": 2,
+        "immediate_express_count": 2,
+        "express_weight_mult": 3.5,
+        "fragile_weight_mult": 2.2,
+        "reward_bonus_ratio": 0.25,
+        "target_orders": 3,
+        "completion_bonus_gold": 180,
+        "preview_desc": "高价加急与温控急单集中来袭，交单享 +25% 冲刺奖",
+        "active_desc": "急单冲刺中：争分夺秒完成目标单赢取冲刺大奖！"
+      }
+    }
+  }
+}

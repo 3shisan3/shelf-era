@@ -13,6 +13,7 @@ var _selected_tool: String = "shelf"
 var _build_dir: int = 0
 var _orders_collapsed: bool = false
 var _stats_visible: bool = false
+var _upgrades_visible: bool = false
 var _toast_timer: float = 0.0
 var _alert_timer: float = 0.0
 var _hud_order_timer: float = 0.0
@@ -44,8 +45,20 @@ var _btn_mute: Button
 var _btn_map: Button
 var _btn_rotate: Button
 var _agv_buy_buttons: Dictionary = {} # type_id -> Button
+var _btn_upgrades: Button
 var _btn_stats: Button
 var _btn_heatmap: Button
+
+var _upgrade_panel: PanelContainer
+var _upgrade_list_box: VBoxContainer
+var _upgrade_rows: Dictionary = {} # upgrade_id -> {lvl_lbl, eff_lbl, btn}
+var _expansion_rows: Dictionary = {} # zone_id -> {info_lbl, btn, ico}
+
+var _event_panel: PanelContainer
+var _event_icon: TextureRect
+var _event_title_lbl: Label
+var _event_detail_lbl: Label
+var _event_bar: ProgressBar
 
 var _stats_panel: PanelContainer
 var _stats_kpi_lbl: Label
@@ -140,6 +153,15 @@ func _load_ui_assets() -> void:
 		"ico_power": "res://assets/ui/ico_power.png",
 		"ico_stats": "res://assets/ui/ico_stats.png",
 		"ico_sorter": "res://assets/ui/ico_sorter.png",
+		"ico_wrench": "res://assets/ui/ico_wrench.png",
+		"ico_upgrade": "res://assets/ui/ico_upgrade.png",
+		"ico_locked": "res://assets/ui/ico_locked.png",
+		"ico_unlocked": "res://assets/ui/ico_unlocked.png",
+		"ico_expand": "res://assets/ui/ico_expand.png",
+		"ico_star": "res://assets/ui/ico_star.png",
+		"ico_rush": "res://assets/ui/ico_rush.png",
+		"ico_bulk": "res://assets/ui/ico_bulk.png",
+		"ico_event_win": "res://assets/ui/ico_event_win.png",
 		"arrow_blue_e": "res://assets/ui/arrow_blue_e.png",
 		"icon_coin": "res://assets/sprites/icon_coin.png",
 		"agv_icon": "res://assets/sprites/agv_standard.png",
@@ -337,6 +359,9 @@ func _is_over_hud(screen_pos: Vector2) -> bool:
 	if _stats_panel != null and _stats_panel.visible:
 		if _stats_panel.get_global_rect().has_point(screen_pos):
 			return true
+	if _upgrade_panel != null and _upgrade_panel.visible:
+		if _upgrade_panel.get_global_rect().has_point(screen_pos):
+			return true
 	return false
 
 
@@ -365,6 +390,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			var cell := sim.grid.world_to_cell(get_global_mouse_position())
 			warehouse_view.hover_cell = cell
 			if _selected_tool != "" and sim.grid.in_bounds(cell):
+				if sim.grid.get_tile(cell) == WarehouseGrid.TileType.LOCKED:
+					var lz := sim.get_expansion_zone_at_cell(cell)
+					if not lz.is_empty():
+						_on_unlock_expansion(str(lz["id"]))
+						return
 				var res := sim.try_build(cell, _selected_tool, _build_dir)
 				if res["ok"]:
 					sfx.play("build")
@@ -373,7 +403,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					_show_toast(str(res["reason"]))
 			elif _selected_tool == "" and sim.grid.in_bounds(cell):
 				var tile := sim.grid.get_tile(cell)
-				if tile == WarehouseGrid.TileType.SHELF:
+				if tile == WarehouseGrid.TileType.LOCKED:
+					var lz := sim.get_expansion_zone_at_cell(cell)
+					if not lz.is_empty():
+						_on_unlock_expansion(str(lz["id"]))
+				elif tile == WarehouseGrid.TileType.SHELF:
 					var next_flt := sim.cycle_shelf_filter(cell)
 					sfx.play("click", -8.0)
 					var flt_name := "混放（全品类）" if next_flt == "" else "专放：" + sim.get_sku_label(next_flt)
@@ -425,6 +459,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_set_speed(2.0 if sim.sim_speed < 1.5 else 1.0)
 			KEY_O:
 				_on_toggle_orders_collapsed()
+			KEY_U:
+				_on_toggle_upgrades_panel()
 			KEY_T:
 				_on_toggle_stats_panel()
 			KEY_H:
@@ -522,11 +558,58 @@ func _on_toggle_orders_collapsed() -> void:
 
 func _on_toggle_stats_panel() -> void:
 	_stats_visible = not _stats_visible
+	if _stats_visible and _upgrades_visible:
+		_upgrades_visible = false
+		if _upgrade_panel != null:
+			_upgrade_panel.visible = false
+		if _btn_upgrades != null:
+			_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _stats_panel != null:
 		_stats_panel.visible = _stats_visible
 	if _btn_stats != null:
 		_apply_button_theme(_btn_stats, "blue" if _stats_visible else "grey", Color(0.97, 0.99, 1.0) if _stats_visible else Color(0.10, 0.14, 0.20), true, true)
+	_refresh_hud(true)
+
+
+func _on_toggle_upgrades_panel() -> void:
+	_upgrades_visible = not _upgrades_visible
+	if _upgrades_visible and _stats_visible:
+		_stats_visible = false
+		if _stats_panel != null:
+			_stats_panel.visible = false
+		if _btn_stats != null:
+			_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
+	sfx.play("click", -9.0)
+	if _upgrade_panel != null:
+		_upgrade_panel.visible = _upgrades_visible
+	if _btn_upgrades != null:
+		_apply_button_theme(_btn_upgrades, "green" if _upgrades_visible else "grey", Color(0.06, 0.12, 0.08) if _upgrades_visible else Color(0.10, 0.14, 0.20), true, true)
+	_rebuild_upgrade_panel_rows()
+	_refresh_hud(true)
+
+
+func _on_buy_upgrade(upgrade_id: String) -> void:
+	var res := sim.try_buy_upgrade(upgrade_id)
+	if bool(res.get("ok", false)):
+		_show_toast("升级成功：%s Lv.%d（-%dG）" % [str(res["name"]), int(res["level"]), int(res["cost"])])
+		_refresh_upgrade_panel()
+		warehouse_view.sync_visuals()
+	else:
+		sfx.play("error")
+		_show_toast(str(res.get("reason", "无法升级")))
+	_refresh_hud(true)
+
+
+func _on_unlock_expansion(zone_id: String) -> void:
+	var res := sim.try_unlock_expansion(zone_id)
+	if bool(res.get("ok", false)):
+		_show_toast("已解锁%s（+%d格，-%dG）" % [str(res["name"]), int(res["cells"]), int(res["cost"])])
+		_refresh_upgrade_panel()
+		warehouse_view.sync_visuals()
+	else:
+		sfx.play("error")
+		_show_toast(str(res.get("reason", "无法解锁")))
 	_refresh_hud(true)
 
 
@@ -547,6 +630,7 @@ func _on_cycle_map() -> void:
 		_center_camera()
 		_refresh_map_button()
 		_refresh_speed_buttons()
+		_rebuild_upgrade_panel_rows()
 		warehouse_view.sync_visuals()
 		_refresh_hud(true)
 		_show_toast("已切换地图：%s（%d×%d · %d进%d出）" % [
@@ -574,6 +658,7 @@ func _on_restart() -> void:
 	sfx.play("toggle")
 	_center_camera()
 	_refresh_speed_buttons()
+	_rebuild_upgrade_panel_rows()
 	_refresh_hud(true)
 	_show_toast("仓储班次已重置")
 
@@ -943,6 +1028,59 @@ func _build_hud() -> void:
 	_stats_log_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	stats_box.add_child(_stats_log_lbl)
 
+	# --- LEFT EQUIPMENT & WAREHOUSE UPGRADE PANEL (M2-4, toggle with U) ---
+	_upgrade_panel = PanelContainer.new()
+	_upgrade_panel.name = "UpgradePanel"
+	_upgrade_panel.anchor_left = 0.0
+	_upgrade_panel.anchor_right = 0.0
+	_upgrade_panel.anchor_top = 0.0
+	_upgrade_panel.anchor_bottom = 0.0
+	_upgrade_panel.offset_left = 10
+	_upgrade_panel.offset_right = 318
+	_upgrade_panel.offset_top = TOP_BAR_H + 8
+	_upgrade_panel.offset_bottom = 496
+	_upgrade_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_upgrade_panel.visible = false
+	_upgrade_panel.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.09, 0.13, 0.20, 0.95), 14, 14, 14, 14, 12, 10)
+	)
+	_hud_root.add_child(_upgrade_panel)
+
+	var upg_outer := VBoxContainer.new()
+	upg_outer.add_theme_constant_override("separation", 6)
+	_upgrade_panel.add_child(upg_outer)
+
+	var upg_hdr := HBoxContainer.new()
+	upg_hdr.add_theme_constant_override("separation", 6)
+	upg_outer.add_child(upg_hdr)
+	upg_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_upgrade"), 18, Color(0.42, 0.96, 0.68)))
+
+	var upg_title := Label.new()
+	upg_title.text = "设备升级与仓储扩建 (U)"
+	upg_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	upg_title.add_theme_font_size_override("font_size", 14)
+	upg_title.add_theme_color_override("font_color", Color(0.76, 0.96, 0.84))
+	upg_hdr.add_child(upg_title)
+
+	var btn_close_upg := Button.new()
+	btn_close_upg.text = "×"
+	_apply_button_theme(btn_close_upg, "grey")
+	btn_close_upg.custom_minimum_size = Vector2(28, 24)
+	btn_close_upg.pressed.connect(_on_toggle_upgrades_panel)
+	upg_hdr.add_child(btn_close_upg)
+
+	var upg_scroll := ScrollContainer.new()
+	upg_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	upg_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	upg_outer.add_child(upg_scroll)
+
+	_upgrade_list_box = VBoxContainer.new()
+	_upgrade_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrade_list_box.add_theme_constant_override("separation", 6)
+	upg_scroll.add_child(_upgrade_list_box)
+	_rebuild_upgrade_panel_rows()
+
 	# --- BOTTOM BUILD BAR ---
 	var bottom_panel := PanelContainer.new()
 	bottom_panel.name = "BottomBar"
@@ -956,7 +1094,7 @@ func _build_hud() -> void:
 	_hud_root.add_child(bottom_panel)
 
 	var bottom_row := HBoxContainer.new()
-	bottom_row.add_theme_constant_override("separation", 4)
+	bottom_row.add_theme_constant_override("separation", 3)
 	bottom_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	bottom_panel.add_child(bottom_row)
 
@@ -994,11 +1132,12 @@ func _build_hud() -> void:
 
 	# M2-2: 3 JSON-driven AGV Robot Purchase Buttons
 	var agv_hotkeys := {"standard": "B", "fast": "N", "heavy": "V"}
+	var agv_short_labels := {"standard": "标车", "fast": "速车", "heavy": "重车"}
 	var agv_btn_colors := {"standard": "yellow", "fast": "blue", "heavy": "green"}
 	for tid in sim.get_agv_type_order():
 		var tcfg := sim.get_agv_type_cfg(tid)
 		var hk := str(agv_hotkeys.get(tid, "B"))
-		var sname := str(tcfg.get("short_name", tid))
+		var sname := str(agv_short_labels.get(tid, tcfg.get("short_name", tid)))
 		var cost := int(tcfg.get("cost", 100))
 		var bcol := str(agv_btn_colors.get(tid, "green"))
 		var fcol := Color(0.97, 0.99, 1.0) if bcol == "blue" else Color(0.08, 0.11, 0.14)
@@ -1015,6 +1154,15 @@ func _build_hud() -> void:
 
 	var vsep2 := VSeparator.new()
 	bottom_row.add_child(vsep2)
+
+	_btn_upgrades = Button.new()
+	_btn_upgrades.name = "BtnUpgrades"
+	_btn_upgrades.text = "[U]升级"
+	_btn_upgrades.icon = _ui_tex.get("ico_upgrade")
+	_btn_upgrades.tooltip_text = "打开 / 关闭设备升级与仓储扩建面板 (U)"
+	_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
+	_btn_upgrades.pressed.connect(_on_toggle_upgrades_panel)
+	bottom_row.add_child(_btn_upgrades)
 
 	_btn_stats = Button.new()
 	_btn_stats.name = "BtnStats"
@@ -1091,6 +1239,62 @@ func _build_hud() -> void:
 	_toast_label.add_theme_font_size_override("font_size", 14)
 	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42))
 	_toast_panel.add_child(_toast_label)
+
+	# --- PEAK PROMOTION / RANDOM EVENT BANNER (M2-6) ---
+	_event_panel = PanelContainer.new()
+	_event_panel.name = "EventBanner"
+	_event_panel.anchor_left = 0.5
+	_event_panel.anchor_right = 0.5
+	_event_panel.anchor_top = 0.0
+	_event_panel.anchor_bottom = 0.0
+	_event_panel.offset_left = -255
+	_event_panel.offset_right = 175
+	_event_panel.offset_top = TOP_BAR_H + 8
+	_event_panel.offset_bottom = TOP_BAR_H + 62
+	_event_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_panel.visible = false
+	_event_panel.add_theme_stylebox_override(
+		"panel",
+		_make_flat_style(Color(0.16, 0.11, 0.06, 0.95), Color(0.99, 0.62, 0.20, 0.96), 8, 12, 6)
+	)
+	_hud_root.add_child(_event_panel)
+
+	var ev_vbox := VBoxContainer.new()
+	ev_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ev_vbox.add_theme_constant_override("separation", 3)
+	_event_panel.add_child(ev_vbox)
+
+	var ev_row := HBoxContainer.new()
+	ev_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ev_row.add_theme_constant_override("separation", 7)
+	ev_vbox.add_child(ev_row)
+
+	_event_icon = _make_icon_rect(_ui_tex.get("ico_rush"), 20, Color(1.0, 0.78, 0.28))
+	ev_row.add_child(_event_icon)
+
+	_event_title_lbl = Label.new()
+	_event_title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_event_title_lbl.add_theme_font_size_override("font_size", 13)
+	_event_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.92, 0.66))
+	ev_row.add_child(_event_title_lbl)
+
+	_event_detail_lbl = Label.new()
+	_event_detail_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_detail_lbl.add_theme_font_size_override("font_size", 11)
+	_event_detail_lbl.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98))
+	ev_vbox.add_child(_event_detail_lbl)
+
+	_event_bar = ProgressBar.new()
+	_event_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_bar.min_value = 0.0
+	_event_bar.max_value = 1.0
+	_event_bar.value = 1.0
+	_event_bar.show_percentage = false
+	_event_bar.custom_minimum_size = Vector2(0, 5)
+	_event_bar.add_theme_stylebox_override("background", _make_flat_style(Color(0.08, 0.10, 0.14), Color(0.26, 0.30, 0.36), 3, 0, 0))
+	_event_bar.add_theme_stylebox_override("fill", _make_flat_style(Color(0.99, 0.66, 0.22), Color(1.0, 0.84, 0.42), 3, 0, 0))
+	ev_vbox.add_child(_event_bar)
 
 	# --- LOW BATTERY / CRITICAL ALERT BANNER (M1-5) ---
 	_alert_panel = PanelContainer.new()
@@ -1220,6 +1424,220 @@ func _refresh_mute_button() -> void:
 	_btn_mute.custom_minimum_size = Vector2(38, 34)
 
 
+func _get_order_type_icon(otype: String) -> Texture2D:
+	match otype:
+		"express":
+			return _ui_tex.get("ico_rush")
+		"bulk":
+			return _ui_tex.get("ico_bulk")
+		"fragile":
+			return _ui_tex.get("ico_star")
+		_:
+			return _ui_tex.get("ico_list")
+
+
+func _rebuild_upgrade_panel_rows() -> void:
+	if _upgrade_list_box == null:
+		return
+	for child in _upgrade_list_box.get_children():
+		child.queue_free()
+	_upgrade_rows.clear()
+	_expansion_rows.clear()
+
+	var eq_hdr := Label.new()
+	eq_hdr.text = "设备性能升级"
+	eq_hdr.add_theme_font_size_override("font_size", 12)
+	eq_hdr.add_theme_color_override("font_color", Color(0.56, 0.88, 1.0))
+	_upgrade_list_box.add_child(eq_hdr)
+
+	for uid in sim.get_upgrade_order():
+		var ucfg := sim.get_upgrade_cfg(uid)
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_flat_style(Color(0.12, 0.17, 0.25, 0.94), Color(0.28, 0.42, 0.58, 0.85), 6, 8, 6))
+		_upgrade_list_box.add_child(card)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		card.add_child(row)
+
+		var ico_key := str(ucfg.get("icon", "ico_upgrade"))
+		var ico_tex: Texture2D = _ui_tex.get(ico_key, _ui_tex.get("ico_upgrade"))
+		row.add_child(_make_icon_rect(ico_tex, 24, Color.WHITE))
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 2)
+		row.add_child(info)
+
+		var lvl_lbl := Label.new()
+		lvl_lbl.add_theme_font_size_override("font_size", 12)
+		lvl_lbl.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
+		info.add_child(lvl_lbl)
+
+		var eff_lbl := Label.new()
+		eff_lbl.add_theme_font_size_override("font_size", 11)
+		eff_lbl.add_theme_color_override("font_color", Color(0.68, 0.86, 0.96))
+		info.add_child(eff_lbl)
+
+		var btn := Button.new()
+		btn.name = "BtnUpgrade_" + uid
+		btn.tooltip_text = str(ucfg.get("desc", ""))
+		_apply_button_theme(btn, "green", Color(0.06, 0.12, 0.08), true, true)
+		btn.custom_minimum_size = Vector2(74, 30)
+		var cap_uid := uid
+		btn.pressed.connect(func() -> void: _on_buy_upgrade(cap_uid))
+		row.add_child(btn)
+
+		_upgrade_rows[uid] = {"lvl_lbl": lvl_lbl, "eff_lbl": eff_lbl, "btn": btn}
+
+	var sep := HSeparator.new()
+	_upgrade_list_box.add_child(sep)
+
+	var exp_hdr := Label.new()
+	exp_hdr.text = "相邻仓储扩建区"
+	exp_hdr.add_theme_font_size_override("font_size", 12)
+	exp_hdr.add_theme_color_override("font_color", Color(0.98, 0.84, 0.42))
+	_upgrade_list_box.add_child(exp_hdr)
+
+	for z in sim.expansion_zones:
+		var zid := str(z["id"])
+		var r: Rect2i = z["rect"]
+		var area := r.size.x * r.size.y
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_flat_style(Color(0.13, 0.16, 0.23, 0.94), Color(0.46, 0.42, 0.24, 0.85), 6, 8, 6))
+		_upgrade_list_box.add_child(card)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		card.add_child(row)
+
+		var ico := _make_icon_rect(_ui_tex.get("ico_locked"), 22, Color(0.98, 0.82, 0.34))
+		row.add_child(ico)
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 2)
+		row.add_child(info)
+
+		var title_lbl := Label.new()
+		title_lbl.text = "%s（%d格）" % [str(z["name"]), area]
+		title_lbl.add_theme_font_size_override("font_size", 12)
+		title_lbl.add_theme_color_override("font_color", Color(0.96, 0.94, 0.84))
+		info.add_child(title_lbl)
+
+		var info_lbl := Label.new()
+		info_lbl.add_theme_font_size_override("font_size", 11)
+		info_lbl.add_theme_color_override("font_color", Color(0.74, 0.84, 0.92))
+		info.add_child(info_lbl)
+
+		var btn := Button.new()
+		btn.name = "BtnExpand_" + zid
+		btn.tooltip_text = str(z.get("desc", ""))
+		_apply_button_theme(btn, "yellow", Color(0.12, 0.10, 0.04), true, true)
+		btn.custom_minimum_size = Vector2(74, 30)
+		var cap_zid := zid
+		btn.pressed.connect(func() -> void: _on_unlock_expansion(cap_zid))
+		row.add_child(btn)
+
+		_expansion_rows[zid] = {"info_lbl": info_lbl, "btn": btn, "ico": ico}
+
+	_refresh_upgrade_panel()
+
+
+func _refresh_upgrade_panel() -> void:
+	for uid in _upgrade_rows.keys():
+		var row_ref: Dictionary = _upgrade_rows[uid]
+		var ucfg := sim.get_upgrade_cfg(str(uid))
+		var lv := sim.get_upgrade_level(str(uid))
+		var max_lv := sim.get_upgrade_max_level(str(uid))
+		var cost := sim.get_upgrade_next_cost(str(uid))
+		(row_ref["lvl_lbl"] as Label).text = "%s  Lv.%d/%d" % [str(ucfg.get("short_name", uid)), lv, max_lv]
+		(row_ref["eff_lbl"] as Label).text = sim.get_upgrade_effect_summary(str(uid))
+		var btn: Button = row_ref["btn"]
+		if lv >= max_lv:
+			btn.text = "已满级"
+			btn.disabled = true
+		else:
+			btn.text = "%dG" % cost
+			btn.disabled = (sim.gold < cost) or sim.game_over
+
+	for z in sim.expansion_zones:
+		var zid := str(z["id"])
+		if not _expansion_rows.has(zid):
+			continue
+		var row_ref: Dictionary = _expansion_rows[zid]
+		var unlocked := bool(z.get("unlocked", false))
+		var cost := int(z.get("cost", 180))
+		var ico: TextureRect = row_ref["ico"]
+		var btn: Button = row_ref["btn"]
+		if unlocked:
+			ico.texture = _ui_tex.get("ico_unlocked")
+			ico.modulate = Color(0.36, 0.96, 0.62)
+			(row_ref["info_lbl"] as Label).text = "已解锁 · 可自由建造与通行"
+			btn.text = "已解锁"
+			btn.disabled = true
+		else:
+			ico.texture = _ui_tex.get("ico_locked")
+			ico.modulate = Color(0.98, 0.82, 0.34)
+			(row_ref["info_lbl"] as Label).text = str(z.get("desc", "扩建可建仓储区域"))
+			btn.text = "解锁%dG" % cost
+			btn.disabled = (sim.gold < cost) or sim.game_over
+
+
+func _refresh_event_banner() -> void:
+	if _event_panel == null:
+		return
+	var ev := sim.get_event_status()
+	var st := str(ev["state"])
+	if st == "idle":
+		_event_panel.visible = false
+		if _alert_panel != null:
+			_alert_panel.offset_top = TOP_BAR_H + 8
+			_alert_panel.offset_bottom = TOP_BAR_H + 42
+		return
+
+	var cfg: Dictionary = ev["cfg"]
+	var ev_col := Color.from_string(str(cfg.get("color", "#f97316")), Color.ORANGE)
+	var ev_name := str(cfg.get("name", "随机工况"))
+	var timer := float(ev["timer"])
+	var dur := maxf(1.0, float(ev["duration"]))
+	var ico_key := str(cfg.get("icon", "ico_rush"))
+	_event_icon.texture = _ui_tex.get(ico_key, _ui_tex.get("ico_rush"))
+	_event_icon.modulate = ev_col.lightened(0.25)
+
+	if st == "preview":
+		_event_panel.add_theme_stylebox_override(
+			"panel",
+			_make_flat_style(Color(0.11, 0.14, 0.22, 0.95), ev_col, 8, 12, 6)
+		)
+		_event_title_lbl.text = "[预告] 即将触发：%s（%.0f秒后）" % [ev_name, ceilf(timer)]
+		_event_title_lbl.add_theme_color_override("font_color", ev_col.lightened(0.32))
+		_event_detail_lbl.text = "%s · 达成奖 +%dG" % [str(cfg.get("preview_desc", "")), int(ev["bonus_gold"])]
+		_event_bar.value = clampf(1.0 - timer / dur, 0.0, 1.0)
+		_event_bar.add_theme_stylebox_override("fill", _make_flat_style(ev_col, ev_col.lightened(0.2), 3, 0, 0))
+	else:
+		_event_panel.add_theme_stylebox_override(
+			"panel",
+			_make_flat_style(Color(0.20, 0.11, 0.07, 0.96), ev_col.lightened(0.12), 8, 12, 6)
+		)
+		var done_n := int(ev["orders_completed"])
+		var tgt_n := int(ev["target_orders"])
+		var to_n := int(ev["timeouts_occurred"])
+		var cond_txt := " · 0超时" if bool(ev["require_zero_timeouts"]) else ""
+		if bool(ev["require_zero_timeouts"]) and to_n > 0:
+			cond_txt = " · 已超时%d" % to_n
+		_event_title_lbl.text = "[进行中] %s · 剩余 %.0f秒 · 目标 %d/%d单%s" % [ev_name, ceilf(timer), done_n, tgt_n, cond_txt]
+		_event_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.94, 0.72))
+		_event_detail_lbl.text = "%s（结算奖 +%dG）" % [str(cfg.get("active_desc", "")), int(ev["bonus_gold"])]
+		_event_bar.value = clampf(timer / dur, 0.0, 1.0)
+		_event_bar.add_theme_stylebox_override("fill", _make_flat_style(ev_col.lightened(0.1), ev_col.lightened(0.3), 3, 0, 0))
+
+	_event_panel.visible = true
+	if _alert_panel != null:
+		_alert_panel.offset_top = TOP_BAR_H + 68
+		_alert_panel.offset_bottom = TOP_BAR_H + 102
+
+
 func _get_sku_crate_icon(sku_id: String) -> Texture2D:
 	match sku_id:
 		"elec":
@@ -1248,31 +1666,48 @@ func _refresh_hover_tooltip() -> void:
 		return
 
 	if _selected_tool != "":
-		var bcfg := sim.get_building_cfg(_selected_tool)
-		var bname := str(bcfg.get("name", _selected_tool))
-		var cost := int(bcfg.get("cost", 0))
-		var check := sim.can_build(cell, _selected_tool)
-		var dir_tag := " %s" % WarehouseGrid.dir_to_label(_build_dir) if (_selected_tool == "conveyor" or _selected_tool == "sorter") else ""
-		_hover_title_lbl.text = "%s%s（-%dG） [%d,%d]" % [bname, dir_tag, cost, cell.x, cell.y]
-		if bool(check["ok"]):
-			_hover_detail_lbl.text = "左键：在此建造" + (" | R：旋转方向" if dir_tag != "" else "")
-			_hover_detail_lbl.add_theme_color_override("font_color", Color(0.36, 0.96, 0.60))
+		if int(summary["tile_id"]) == WarehouseGrid.TileType.LOCKED:
+			var lz := sim.get_expansion_zone_at_cell(cell)
+			var lcost := int(lz.get("cost", 180))
+			_hover_title_lbl.text = "%s [%d,%d]" % [str(lz.get("name", "未解锁扩建区")), cell.x, cell.y]
+			if sim.gold >= lcost:
+				_hover_detail_lbl.text = "左键：立即解锁该扩建区（-%dG）" % lcost
+				_hover_detail_lbl.add_theme_color_override("font_color", Color(0.36, 0.96, 0.62))
+			else:
+				_hover_detail_lbl.text = "未解锁扩建区：金币不足（需 %dG）" % lcost
+				_hover_detail_lbl.add_theme_color_override("font_color", Color(0.99, 0.65, 0.35))
+			_hover_hint_lbl.text = str(lz.get("desc", "解锁相邻可建仓储区"))
+			_hover_hint_lbl.visible = true
 		else:
-			_hover_detail_lbl.text = "无法建造：%s" % str(check["reason"])
-			_hover_detail_lbl.add_theme_color_override("font_color", Color(0.99, 0.45, 0.45))
+			var bcfg := sim.get_building_cfg(_selected_tool)
+			var bname := str(bcfg.get("name", _selected_tool))
+			var cost := int(bcfg.get("cost", 0))
+			var check := sim.can_build(cell, _selected_tool)
+			var dir_tag := " %s" % WarehouseGrid.dir_to_label(_build_dir) if (_selected_tool == "conveyor" or _selected_tool == "sorter") else ""
+			_hover_title_lbl.text = "%s%s（-%dG） [%d,%d]" % [bname, dir_tag, cost, cell.x, cell.y]
+			if bool(check["ok"]):
+				_hover_detail_lbl.text = "左键：在此建造" + (" | R：旋转方向" if dir_tag != "" else "")
+				_hover_detail_lbl.add_theme_color_override("font_color", Color(0.36, 0.96, 0.60))
+			else:
+				_hover_detail_lbl.text = "无法建造：%s" % str(check["reason"])
+				_hover_detail_lbl.add_theme_color_override("font_color", Color(0.99, 0.45, 0.45))
 
-		if bool(summary["demolishable"]):
-			_hover_hint_lbl.text = "%s | 右键：拆除（+%dG）" % [str(summary["detail"]), int(summary["refund"])]
-			_hover_hint_lbl.visible = true
-		else:
-			_hover_hint_lbl.text = str(summary["detail"])
-			_hover_hint_lbl.visible = true
+			if bool(summary["demolishable"]):
+				_hover_hint_lbl.text = "%s | 右键：拆除（+%dG）" % [str(summary["detail"]), int(summary["refund"])]
+				_hover_hint_lbl.visible = true
+			else:
+				_hover_hint_lbl.text = str(summary["detail"])
+				_hover_hint_lbl.visible = true
 	else:
 		_hover_title_lbl.text = "%s [%d,%d]" % [str(summary["title"]), cell.x, cell.y]
 		_hover_detail_lbl.text = str(summary["detail"])
 		_hover_detail_lbl.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
 		var tid := int(summary["tile_id"])
-		if tid == WarehouseGrid.TileType.SHELF:
+		if tid == WarehouseGrid.TileType.LOCKED:
+			var lz := sim.get_expansion_zone_at_cell(cell)
+			_hover_hint_lbl.text = "左键：解锁此扩建区（-%dG）| 按 U 打开升级面板" % int(lz.get("cost", 180))
+			_hover_hint_lbl.visible = true
+		elif tid == WarehouseGrid.TileType.SHELF:
 			_hover_hint_lbl.text = "左键：切换专放品类 | 右键：拆除（返还 +%dG）" % int(summary["refund"])
 			_hover_hint_lbl.visible = true
 		elif tid == WarehouseGrid.TileType.SORTER:
@@ -1353,34 +1788,46 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	if _order_header_label != null:
 		_order_header_label.text = "订单队列 (%d)" % sim.orders.size()
 
+	_refresh_event_banner()
+	if _upgrades_visible:
+		_refresh_upgrade_panel()
+
 	if _stats_visible and _stats_kpi_lbl != null and rebuild_orders:
 		var a := sim.get_analytics_summary()
 		var led: Dictionary = a["ledger"]
 		var tc := sim.get_agv_type_counts()
-		_stats_kpi_lbl.text = "出单速率：%.1f 单/分 | 利用率：%.0f%%\n车队构成：标%d · 速%d · 重%d（批量%d次）\n传送带：在途%d · 直达%d · 分流%d · 协同%d\n周转：%.2f · 避让%d/%d · 补能%d次" % [
+		var ulv: Dictionary = a.get("upgrade_levels", {})
+		var cbt: Dictionary = a.get("orders_completed_by_type", {})
+		_stats_kpi_lbl.text = "出单：%.1f 单/分 | 利用率：%.0f%% | 周转：%.2f\n升级：货架%d格 · 拣货%.2fx · 车速%.2fx · 扩建%d/%d\n订单：普通%d · 加急%d · 大宗%d · 温控%d\n车队：标%d · 速%d · 重%d | 传送直达%d · 事件%d/%d" % [
 			float(a["orders_per_min"]),
 			float(a["agv_utilization_pct"]),
+			float(a["shelf_turnover"]),
+			int(a.get("shelf_capacity", 4)),
+			float(a.get("pick_speed_mult", 1.0)),
+			float(a.get("agv_speed_mult", 1.0)),
+			int(a.get("expansions_unlocked", 0)),
+			int(a.get("expansions_total", 0)),
+			int(cbt.get("normal", 0)),
+			int(cbt.get("express", 0)),
+			int(cbt.get("bulk", 0)),
+			int(cbt.get("fragile", 0)),
 			int(tc.get("standard", 0)),
 			int(tc.get("fast", 0)),
 			int(tc.get("heavy", 0)),
-			int(a.get("heavy_batch_trips", 0)),
-			int(a.get("conveyor_items_active", 0)),
 			int(a.get("conveyor_delivered", 0)),
-			int(a.get("sorter_routed", 0)),
-			int(a.get("conveyor_agv_pickups", 0)),
-			float(a["shelf_turnover"]),
-			int(a["avoidance_yields"]),
-			int(a["avoidance_repaths"]),
-			int(a["charges_completed"]),
+			int(a.get("events_succeeded", 0)),
+			int(a.get("events_triggered", 0)),
 		]
 		var net := int(a["net_profit"])
 		var net_sign := "+" if net >= 0 else ""
-		_stats_ledger_lbl.text = "收支账本（净收益 %s%dG）\n订单收入：+%dG | 拆除返还：+%dG\n建造支出：-%dG | 购车支出：-%dG\n周期维护：-%dG（%.0f秒后 -%dG）\n超时罚款：-%dG" % [
+		_stats_ledger_lbl.text = "收支账本（净收益 %s%dG）\n订单收入：+%dG | 事件奖金：+%dG\n建造支出：-%dG | 升级扩建：-%dG\n购车支出：-%dG | 拆除返还：+%dG\n周期维护：-%dG（%.0f秒后-%dG）| 罚款：-%dG" % [
 			net_sign, net,
 			int(led.get("order_income", 0)),
-			int(led.get("demolish_refund", 0)),
+			int(led.get("event_income", 0)),
 			int(led.get("build_expense", 0)),
+			int(led.get("upgrade_expense", 0)),
 			int(led.get("agv_expense", 0)),
+			int(led.get("demolish_refund", 0)),
 			int(led.get("upkeep_expense", 0)),
 			float(a["upkeep_countdown"]),
 			int(a["projected_upkeep"]),
@@ -1388,7 +1835,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		]
 		var entries: Array = a["recent_entries"]
 		var lines: Array[String] = ["近期流水："]
-		var start_i := maxi(0, entries.size() - 5)
+		var start_i := maxi(0, entries.size() - 4)
 		for idx in range(entries.size() - 1, start_i - 1, -1):
 			var e: Dictionary = entries[idx]
 			var amt := int(e["amount"])
@@ -1415,66 +1862,120 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				var dl := maxf(1.0, float(order["deadline"]))
 				var ratio := clampf(t_left / dl, 0.0, 1.0)
 				var urgent_th := float(sim.get_scheduler_cfg().get("urgent_threshold_sec", 12.0))
+				var otype := str(order.get("order_type", "normal"))
+				var type_lbl := str(order.get("type_label", "普通"))
+				var type_col := sim.get_order_type_color(otype)
 				var urgent := t_left <= urgent_th or ratio < 0.30
 				var sku_id := str(order["sku"])
-				var border_col := Color(0.98, 0.34, 0.36) if urgent else sim.get_sku_color(sku_id)
+				var border_col := Color(0.98, 0.30, 0.34) if urgent else type_col
+				var bg_col := Color(0.13, 0.17, 0.25, 0.94).lerp(type_col, 0.09)
 				card.add_theme_stylebox_override(
 					"panel",
-					_make_flat_style(Color(0.13, 0.18, 0.26, 0.94), border_col, 6, 8, 6)
+					_make_flat_style(bg_col, border_col, 6, 8, 5)
 				)
 				_order_list_box.add_child(card)
 
 				var cbox := VBoxContainer.new()
-				cbox.add_theme_constant_override("separation", 4)
+				cbox.add_theme_constant_override("separation", 3)
 				card.add_child(cbox)
 
+				# Top row: Order Type Pill Badge + Order ID & SKU + Reward & Countdown
 				var row := HBoxContainer.new()
-				row.add_theme_constant_override("separation", 6)
+				row.add_theme_constant_override("separation", 5)
 				cbox.add_child(row)
 
-				row.add_child(_make_icon_rect(_get_sku_crate_icon(sku_id), 20, Color.WHITE))
+				row.add_child(_make_icon_rect(_get_sku_crate_icon(sku_id), 18, Color.WHITE))
 
-				var lbl_left := Label.new()
+				var badge_panel := PanelContainer.new()
+				badge_panel.add_theme_stylebox_override(
+					"panel",
+					_make_flat_style(type_col.darkened(0.62), type_col, 4, 4, 1)
+				)
+				var badge_hb := HBoxContainer.new()
+				badge_hb.add_theme_constant_override("separation", 2)
+				badge_panel.add_child(badge_hb)
+				if otype != "normal":
+					badge_hb.add_child(_make_icon_rect(_get_order_type_icon(otype), 12, type_col.lightened(0.35)))
+				var badge_lbl := Label.new()
+				badge_lbl.text = type_lbl
+				badge_lbl.add_theme_font_size_override("font_size", 10)
+				badge_lbl.add_theme_color_override("font_color", type_col.lightened(0.38))
+				badge_hb.add_child(badge_lbl)
+				row.add_child(badge_panel)
+
+				var lbl_sku := Label.new()
 				var sku_lbl := sim.get_sku_label(sku_id)
-				var raw_st := str(order["state"])
-				var st_tag := "待分配"
-				match raw_st:
-					"pending":
-						st_tag = "待取货"
-					"to_pick":
-						st_tag = "取货中"
-					"to_pack":
-						st_tag = "送拣货"
-					"packing":
-						st_tag = "打包 %d%%" % int(round(float(order.get("pack_progress", 0.0)) * 100.0))
-					"packed":
-						st_tag = "待发运"
-					"on_conveyor":
-						st_tag = "输送中"
-					"delivering":
-						st_tag = "送出库"
-				var urg_prefix := "急·" if urgent else ""
-				var agv_id := int(order.get("agv_id", -1))
-				var agv_suffix := "#%d" % agv_id if agv_id != -1 else ""
-				lbl_left.text = "#%d %s [%s%s%s]" % [int(order["id"]), sku_lbl, urg_prefix, st_tag, agv_suffix]
-				lbl_left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				lbl_left.add_theme_font_size_override("font_size", 12)
-				lbl_left.add_theme_color_override("font_color", sim.get_sku_color(sku_id).lightened(0.15))
-				row.add_child(lbl_left)
+				var qty_req := maxi(1, int(order.get("qty_required", 1)))
+				var qty_del := int(order.get("qty_delivered", 0))
+				var qty_tag := " %d/%d" % [qty_del, qty_req] if qty_req > 1 else ""
+				lbl_sku.text = "#%d %s%s" % [int(order["id"]), sku_lbl, qty_tag]
+				lbl_sku.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				lbl_sku.add_theme_font_size_override("font_size", 12)
+				lbl_sku.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
+				row.add_child(lbl_sku)
 
 				var lbl_right := Label.new()
 				lbl_right.text = "+%dG %.0f秒" % [int(order["reward"]), t_left]
 				lbl_right.add_theme_font_size_override("font_size", 12)
-				lbl_right.add_theme_color_override("font_color", Color(1.0, 0.45, 0.45) if urgent else Color(0.94, 0.96, 0.98))
+				lbl_right.add_theme_color_override("font_color", Color(1.0, 0.42, 0.44) if urgent else Color(0.99, 0.88, 0.44))
 				row.add_child(lbl_right)
+
+				# Second row: Live workflow status + Penalty / Early-bonus rule hint
+				var sub_row := HBoxContainer.new()
+				sub_row.add_theme_constant_override("separation", 4)
+				cbox.add_child(sub_row)
+
+				var raw_st := str(order["state"])
+				var st_tag := "待取货"
+				if qty_req > 1:
+					var q_pend := int(order.get("qty_pending", 0))
+					st_tag = "待取%d · 已交%d/%d" % [q_pend, qty_del, qty_req]
+				else:
+					match raw_st:
+						"pending":
+							st_tag = "待取货"
+						"to_pick":
+							st_tag = "取货中"
+						"to_pack":
+							st_tag = "送拣货"
+						"packing":
+							st_tag = "打包 %d%%" % int(round(float(order.get("pack_progress", 0.0)) * 100.0))
+						"packed":
+							st_tag = "待发运"
+						"on_conveyor":
+							st_tag = "输送中"
+						"delivering":
+							st_tag = "送出库"
+				var agv_id := int(order.get("agv_id", -1))
+				var agv_suffix := " #%d" % agv_id if (agv_id != -1 and qty_req <= 1) else ""
+				var lbl_st := Label.new()
+				lbl_st.text = "%s%s" % [st_tag, agv_suffix]
+				lbl_st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				lbl_st.add_theme_font_size_override("font_size", 10)
+				lbl_st.add_theme_color_override("font_color", Color(0.72, 0.84, 0.94))
+				sub_row.add_child(lbl_st)
+
+				var pen := int(order.get("penalty", 25))
+				var rule_tag := "违约-%dG" % pen
+				if otype == "express":
+					rule_tag = "速达奖 · 罚-%dG" % pen
+				elif otype == "fragile":
+					rule_tag = "轻运精装 · 罚-%dG" % pen
+				elif otype == "bulk":
+					rule_tag = "3件大宗 · 罚-%dG" % pen
+				var lbl_rule := Label.new()
+				lbl_rule.text = rule_tag
+				lbl_rule.add_theme_font_size_override("font_size", 10)
+				lbl_rule.add_theme_color_override("font_color", type_col.lightened(0.28) if otype != "normal" else Color(0.64, 0.74, 0.84))
+				sub_row.add_child(lbl_rule)
 
 				var bar := ProgressBar.new()
 				bar.min_value = 0.0
 				bar.max_value = 1.0
 				bar.value = ratio
 				bar.show_percentage = false
-				bar.custom_minimum_size = Vector2(0, 7)
-				var fill_col := Color(0.96, 0.34, 0.36) if ratio < 0.30 else (Color(0.98, 0.78, 0.24) if ratio < 0.60 else Color(0.26, 0.88, 0.54))
+				bar.custom_minimum_size = Vector2(0, 6)
+				var fill_col := Color(0.96, 0.34, 0.36) if ratio < 0.30 else (Color(0.98, 0.78, 0.24) if ratio < 0.60 else type_col)
 				bar.add_theme_stylebox_override("background", _make_flat_style(Color(0.08, 0.11, 0.16), Color(0.22, 0.28, 0.36), 3, 0, 0))
 				bar.add_theme_stylebox_override("fill", _make_flat_style(fill_col, fill_col.lightened(0.18), 3, 0, 0))
 				cbox.add_child(bar)

@@ -52,6 +52,34 @@ var sorter_routed_total: int = 0
 var conveyor_agv_pickups_total: int = 0
 var heavy_batch_trips_total: int = 0
 
+# M2-4: Equipment upgrades & warehouse expansion zones
+var upgrade_levels: Dictionary = {}        # upgrade_id -> int
+var expansion_zones: Array[Dictionary] = [] # [{id, name, cost, rect: Rect2i, desc, unlocked: bool}]
+var upgrades_purchased_total: int = 0
+var expansions_unlocked_total: int = 0
+
+# M2-5: Differentiated order telemetry
+var orders_spawned_by_type: Dictionary = {}
+var orders_completed_by_type: Dictionary = {}
+var timeouts_by_type: Dictionary = {}
+var early_bonuses_earned_total: int = 0
+
+# M2-6: Peak promotion events & random operational conditions
+var event_state: String = "idle" # "idle", "preview", "active"
+var event_cooldown: float = 10.0
+var current_event_id: String = ""
+var current_event_cfg: Dictionary = {}
+var event_timer: float = 0.0
+var event_duration: float = 0.0
+var event_orders_completed: int = 0
+var event_timeouts_occurred: int = 0
+var event_cycle_idx: int = 0
+var maintenance_cells: Array[Vector2i] = []
+var events_triggered_total: int = 0
+var events_succeeded_total: int = 0
+var event_bonus_earned_total: int = 0
+var last_event_summary: String = ""
+
 # M1-6: Gold economy & operating ledger
 var ledger: Dictionary = {}
 var ledger_entries: Array[Dictionary] = []
@@ -140,10 +168,41 @@ func reset() -> void:
 	conveyor_agv_pickups_total = 0
 	heavy_batch_trips_total = 0
 	conveyor_phase = 0.0
+	upgrades_purchased_total = 0
+	expansions_unlocked_total = 0
+	upgrade_levels.clear()
+	for uk in get_upgrade_order():
+		upgrade_levels[uk] = 0
+	expansion_zones.clear()
+	orders_spawned_by_type.clear()
+	orders_completed_by_type.clear()
+	timeouts_by_type.clear()
+	for ot in get_order_type_order():
+		orders_spawned_by_type[ot] = 0
+		orders_completed_by_type[ot] = 0
+		timeouts_by_type[ot] = 0
+	early_bonuses_earned_total = 0
+	var ev_cfg: Dictionary = config.get("events", {})
+	event_state = "idle"
+	event_cooldown = float(ev_cfg.get("initial_delay_sec", 10.0))
+	current_event_id = ""
+	current_event_cfg = {}
+	event_timer = 0.0
+	event_duration = 0.0
+	event_orders_completed = 0
+	event_timeouts_occurred = 0
+	event_cycle_idx = 0
+	maintenance_cells.clear()
+	events_triggered_total = 0
+	events_succeeded_total = 0
+	event_bonus_earned_total = 0
+	last_event_summary = ""
 	ledger = {
 		"order_income": 0,
+		"event_income": 0,
 		"demolish_refund": 0,
 		"build_expense": 0,
+		"upgrade_expense": 0,
 		"agv_expense": 0,
 		"upkeep_expense": 0,
 		"penalty_expense": 0,
@@ -186,8 +245,10 @@ func reset() -> void:
 	var orders_cfg: Dictionary = config.get("orders", {})
 	_order_spawn_timer = float(orders_cfg.get("spawn_interval", 4.4))
 	var initial_count := int(orders_cfg.get("initial_count", 3))
-	for _i in range(initial_count):
-		_spawn_order()
+	var init_types: Array = orders_cfg.get("initial_types", [])
+	for i in range(initial_count):
+		var forced := str(init_types[i]) if i < init_types.size() else ""
+		_spawn_order(forced)
 
 	_dispatch_tasks()
 
@@ -252,6 +313,30 @@ func _register_sorter(cell: Vector2i, dir: int = 0, mode: String = "auto") -> vo
 
 
 func _apply_initial_layout() -> void:
+	# M2-4: Lock adjacent warehouse expansion zones before placing starter buildings
+	var raw_zones: Variant = config.get("expansion_zones", [])
+	if typeof(raw_zones) == TYPE_ARRAY:
+		for rz in raw_zones:
+			if typeof(rz) != TYPE_DICTIONARY:
+				continue
+			var r: Array = rz.get("rect", [])
+			if r.size() < 4:
+				continue
+			var rect := Rect2i(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+			expansion_zones.append({
+				"id": str(rz.get("id", "")),
+				"name": str(rz.get("name", "扩建区")),
+				"cost": int(rz.get("cost", 180)),
+				"rect": rect,
+				"desc": str(rz.get("desc", "")),
+				"unlocked": false,
+			})
+			for zy in range(rect.position.y, rect.position.y + rect.size.y):
+				for zx in range(rect.position.x, rect.position.x + rect.size.x):
+					var zcell := Vector2i(zx, zy)
+					if grid.in_bounds(zcell):
+						grid.set_tile(zcell, WarehouseGrid.TileType.LOCKED)
+
 	var layout: Dictionary = config.get("initial_layout", {})
 	var ib_idx := 0
 	for pt in layout.get("inbound", []):
@@ -308,7 +393,7 @@ func _spawn_agv_at(cell: Vector2i, type_id: String = "") -> Dictionary:
 	var resolved_type := type_id if type_id != "" else get_default_agv_type()
 	var tcfg := get_agv_type_cfg(resolved_type)
 	resolved_type = str(tcfg.get("id", "standard"))
-	var bmax := float(tcfg.get("battery_max", 100.0))
+	var bmax := get_agv_battery_max(resolved_type)
 	var agv := {
 		"id": _next_agv_id,
 		"type": resolved_type,
@@ -437,7 +522,17 @@ func get_building_capacity(building_key: String) -> int:
 		fallback = 2
 	elif building_key == "outbound" or building_key == "charger":
 		fallback = 1
-	return int(get_building_cfg(building_key).get("capacity", fallback))
+	var base_cap := int(get_building_cfg(building_key).get("capacity", fallback))
+	if building_key == "shelf":
+		var lv := get_upgrade_level("shelf_capacity")
+		var bonus := int(get_upgrade_cfg("shelf_capacity").get("bonus_slots_per_level", 2))
+		return base_cap + lv * bonus
+	if building_key == "pick_station":
+		var lv := get_upgrade_level("pick_speed")
+		var from_lv := int(get_upgrade_cfg("pick_speed").get("extra_slots_from_level", 2))
+		if lv >= from_lv:
+			return base_cap + (lv - from_lv + 1)
+	return base_cap
 
 
 func get_conveyor_speed(tile_type: int = WarehouseGrid.TileType.CONVEYOR) -> float:
@@ -446,8 +541,33 @@ func get_conveyor_speed(tile_type: int = WarehouseGrid.TileType.CONVEYOR) -> flo
 	return float(get_building_cfg("conveyor").get("belt_speed_cells_per_sec", 1.85))
 
 
+func get_pick_pack_speed_mult() -> float:
+	var lv := get_upgrade_level("pick_speed")
+	var step := float(get_upgrade_cfg("pick_speed").get("speed_bonus_per_level", 0.25))
+	return 1.0 + float(lv) * step
+
+
 func get_pick_pack_duration() -> float:
-	return float(get_building_cfg("pick_station").get("pack_duration", 2.2))
+	var base_dur := float(get_building_cfg("pick_station").get("pack_duration", 2.2))
+	return maxf(0.35, base_dur / get_pick_pack_speed_mult())
+
+
+func get_agv_speed_mult() -> float:
+	var lv := get_upgrade_level("agv_speed")
+	var step := float(get_upgrade_cfg("agv_speed").get("speed_bonus_per_level", 0.15))
+	return 1.0 + float(lv) * step
+
+
+func get_agv_battery_mult() -> float:
+	var lv := get_upgrade_level("agv_battery")
+	var step := float(get_upgrade_cfg("agv_battery").get("battery_bonus_per_level", 0.25))
+	return 1.0 + float(lv) * step
+
+
+func get_charger_rate_mult() -> float:
+	var lv := get_upgrade_level("agv_battery")
+	var step := float(get_upgrade_cfg("agv_battery").get("charge_rate_bonus_per_level", 0.20))
+	return 1.0 + float(lv) * step
 
 
 func get_inbound_replenish_interval() -> float:
@@ -504,19 +624,231 @@ func get_agv_max_count() -> int:
 
 
 func get_agv_battery_max(type_id: String = "") -> float:
-	return float(get_agv_type_cfg(type_id).get("battery_max", 100.0))
+	return float(get_agv_type_cfg(type_id).get("battery_max", 100.0)) * get_agv_battery_mult()
 
 
 func get_low_battery_threshold(type_id: String = "") -> float:
-	return float(get_agv_type_cfg(type_id).get("low_battery_threshold", 28.0))
+	return float(get_agv_type_cfg(type_id).get("low_battery_threshold", 28.0)) * get_agv_battery_mult()
 
 
 func get_resume_battery_threshold(type_id: String = "") -> float:
-	return float(get_agv_type_cfg(type_id).get("resume_battery_threshold", 95.0))
+	return float(get_agv_type_cfg(type_id).get("resume_battery_threshold", 95.0)) * get_agv_battery_mult()
 
 
 func get_charger_rate() -> float:
-	return float(get_building_cfg("charger").get("charge_rate_per_sec", 22.0))
+	return float(get_building_cfg("charger").get("charge_rate_per_sec", 22.0)) * get_charger_rate_mult()
+
+
+# --- M2-4: Equipment Upgrades & Warehouse Expansion API ---
+
+func get_upgrade_order() -> Array[String]:
+	var out: Array[String] = []
+	var raw: Variant = config.get("upgrade_order", [])
+	if typeof(raw) == TYPE_ARRAY:
+		for k in raw:
+			out.append(str(k))
+	return out
+
+
+func get_upgrade_cfg(upgrade_id: String) -> Dictionary:
+	var upgs: Dictionary = config.get("upgrades", {})
+	return upgs.get(upgrade_id, {})
+
+
+func get_upgrade_level(upgrade_id: String) -> int:
+	return int(upgrade_levels.get(upgrade_id, 0))
+
+
+func get_upgrade_max_level(upgrade_id: String) -> int:
+	return int(get_upgrade_cfg(upgrade_id).get("max_level", 3))
+
+
+func get_upgrade_next_cost(upgrade_id: String) -> int:
+	var ucfg := get_upgrade_cfg(upgrade_id)
+	if ucfg.is_empty():
+		return 0
+	var lv := get_upgrade_level(upgrade_id)
+	var max_lv := int(ucfg.get("max_level", 3))
+	if lv >= max_lv:
+		return 0
+	var costs: Array = ucfg.get("costs", [120, 240, 360])
+	if lv < costs.size():
+		return int(costs[lv])
+	return int(costs[costs.size() - 1]) if costs.size() > 0 else 120
+
+
+func get_upgrade_effect_summary(upgrade_id: String) -> String:
+	var lv := get_upgrade_level(upgrade_id)
+	var max_lv := get_upgrade_max_level(upgrade_id)
+	match upgrade_id:
+		"shelf_capacity":
+			var cur := get_building_capacity("shelf")
+			if lv >= max_lv:
+				return "当前 %d 格/架（已满级）" % cur
+			var step := int(get_upgrade_cfg(upgrade_id).get("bonus_slots_per_level", 2))
+			return "%d → %d 格/架" % [cur, cur + step]
+		"pick_speed":
+			var cur_m := get_pick_pack_speed_mult()
+			var cur_s := get_building_capacity("pick_station")
+			if lv >= max_lv:
+				return "速率 %.2fx · %d工位（满级）" % [cur_m, cur_s]
+			var step := float(get_upgrade_cfg(upgrade_id).get("speed_bonus_per_level", 0.25))
+			var next_s := cur_s + (1 if (lv + 1) >= int(get_upgrade_cfg(upgrade_id).get("extra_slots_from_level", 2)) else 0)
+			return "%.2fx → %.2fx（%d工位）" % [cur_m, cur_m + step, next_s]
+		"agv_speed":
+			var cur_m := get_agv_speed_mult()
+			if lv >= max_lv:
+				return "车速 %.2fx（已满级）" % cur_m
+			var step := float(get_upgrade_cfg(upgrade_id).get("speed_bonus_per_level", 0.15))
+			return "车速 %.2fx → %.2fx" % [cur_m, cur_m + step]
+		"agv_battery":
+			var cur_b := get_agv_battery_mult()
+			var cur_c := get_charger_rate_mult()
+			if lv >= max_lv:
+				return "电量 %.2fx · 充%.2fx（满级）" % [cur_b, cur_c]
+			var sb := float(get_upgrade_cfg(upgrade_id).get("battery_bonus_per_level", 0.25))
+			var sc := float(get_upgrade_cfg(upgrade_id).get("charge_rate_bonus_per_level", 0.20))
+			return "电%.2fx→%.2fx · 充%.2fx" % [cur_b, cur_b + sb, cur_c + sc]
+		_:
+			return "Lv.%d/%d" % [lv, max_lv]
+
+
+func can_buy_upgrade(upgrade_id: String) -> Dictionary:
+	if game_over:
+		return {"ok": false, "reason": "本局已结束"}
+	var ucfg := get_upgrade_cfg(upgrade_id)
+	if ucfg.is_empty():
+		return {"ok": false, "reason": "未知升级项"}
+	var lv := get_upgrade_level(upgrade_id)
+	var max_lv := int(ucfg.get("max_level", 3))
+	if lv >= max_lv:
+		return {"ok": false, "reason": "该设备升级已满级"}
+	var cost := get_upgrade_next_cost(upgrade_id)
+	if gold < cost:
+		return {"ok": false, "reason": "金币不足（需 %dG）" % cost}
+	return {"ok": true, "reason": "", "cost": cost, "next_level": lv + 1}
+
+
+func try_buy_upgrade(upgrade_id: String) -> Dictionary:
+	var check := can_buy_upgrade(upgrade_id)
+	if not bool(check["ok"]):
+		return check
+	var ucfg := get_upgrade_cfg(upgrade_id)
+	var cost := int(check["cost"])
+	var next_lv := int(check["next_level"])
+	gold -= cost
+	upgrade_levels[upgrade_id] = next_lv
+	upgrades_purchased_total += 1
+	_record_ledger("upgrade_expense", -cost, "升级%s Lv.%d" % [str(ucfg.get("short_name", upgrade_id)), next_lv])
+	if upgrade_id == "agv_battery":
+		for agv in agvs:
+			var old_max := float(agv.get("battery_max", 100.0))
+			var new_max := get_agv_battery_max(str(agv.get("type", "standard")))
+			agv["battery_max"] = new_max
+			agv["battery"] = minf(new_max, float(agv.get("battery", old_max)) + maxf(0.0, new_max - old_max))
+	events.append("upgrade")
+	_add_float_text(grid.get_world_size() * 0.5, "%s Lv.%d -%dG" % [str(ucfg.get("short_name", upgrade_id)), next_lv, cost], Color(0.45, 0.92, 1.0))
+	_dispatch_tasks()
+	return {"ok": true, "reason": "", "level": next_lv, "cost": cost, "name": str(ucfg.get("name", upgrade_id))}
+
+
+func get_expansion_zone_at_cell(cell: Vector2i) -> Dictionary:
+	for z in expansion_zones:
+		var r: Rect2i = z["rect"]
+		if r.has_point(cell):
+			return z
+	return {}
+
+
+func can_unlock_expansion(zone_id: String) -> Dictionary:
+	if game_over:
+		return {"ok": false, "reason": "本局已结束"}
+	for z in expansion_zones:
+		if str(z["id"]) == zone_id:
+			if bool(z["unlocked"]):
+				return {"ok": false, "reason": "该扩建区已解锁"}
+			var cost := int(z["cost"])
+			if gold < cost:
+				return {"ok": false, "reason": "金币不足（需 %dG）" % cost}
+			return {"ok": true, "reason": "", "cost": cost, "zone": z}
+	return {"ok": false, "reason": "未找到扩建区域"}
+
+
+func try_unlock_expansion(zone_id: String) -> Dictionary:
+	var check := can_unlock_expansion(zone_id)
+	if not bool(check["ok"]):
+		return check
+	var z: Dictionary = check["zone"]
+	var cost := int(check["cost"])
+	var r: Rect2i = z["rect"]
+	gold -= cost
+	z["unlocked"] = true
+	expansions_unlocked_total += 1
+	var unlocked_cells := 0
+	for zy in range(r.position.y, r.position.y + r.size.y):
+		for zx in range(r.position.x, r.position.x + r.size.x):
+			var c := Vector2i(zx, zy)
+			if grid.in_bounds(c) and grid.get_tile(c) == WarehouseGrid.TileType.LOCKED:
+				grid.set_tile(c, WarehouseGrid.TileType.FLOOR)
+				unlocked_cells += 1
+	_record_ledger("upgrade_expense", -cost, "解锁%s" % str(z["name"]))
+	events.append("upgrade")
+	var center_cell := Vector2i(r.position.x + r.size.x / 2, r.position.y + r.size.y / 2)
+	_add_float_text(grid.cell_to_world(center_cell), "已解锁 %s -%dG" % [str(z["name"]), cost], Color(0.35, 0.96, 0.68))
+	return {"ok": true, "reason": "", "cost": cost, "cells": unlocked_cells, "name": str(z["name"])}
+
+
+# --- M2-5: Order Types Helpers ---
+
+func get_order_type_order() -> Array[String]:
+	var out: Array[String] = []
+	var raw: Variant = config.get("orders", {}).get("type_order", ["normal", "express", "bulk", "fragile"])
+	if typeof(raw) == TYPE_ARRAY:
+		for k in raw:
+			out.append(str(k))
+	if out.is_empty():
+		out = ["normal", "express", "bulk", "fragile"]
+	return out
+
+
+func get_order_type_cfg(type_id: String) -> Dictionary:
+	var types: Dictionary = config.get("orders", {}).get("types", {})
+	if types.has(type_id):
+		return types[type_id]
+	if types.has("normal"):
+		return types["normal"]
+	return {"id": "normal", "name": "普通件", "badge": "普通", "color": "#38bdf8", "weight": 44, "quantity": 1, "deadline_mult": 1.0, "reward_mult": 1.0, "penalty_mult": 1.0, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "priority_bonus": 0.0}
+
+
+func get_order_type_color(type_id: String) -> Color:
+	var cstr := str(get_order_type_cfg(type_id).get("color", "#38bdf8"))
+	return Color.from_string(cstr, Color.SKY_BLUE)
+
+
+func _order_qty_pending(order: Dictionary) -> int:
+	if order.has("qty_pending"):
+		return int(order["qty_pending"])
+	return 1 if str(order.get("state", "")) == "pending" else 0
+
+
+# --- M2-6: Peak Events Status Helper ---
+
+func get_event_status() -> Dictionary:
+	return {
+		"state": event_state,
+		"event_id": current_event_id,
+		"cfg": current_event_cfg,
+		"timer": maxf(0.0, event_timer),
+		"duration": maxf(1.0, event_duration),
+		"cooldown": maxf(0.0, event_cooldown),
+		"orders_completed": event_orders_completed,
+		"target_orders": int(current_event_cfg.get("target_orders", 0)),
+		"timeouts_occurred": event_timeouts_occurred,
+		"require_zero_timeouts": bool(current_event_cfg.get("require_zero_timeouts", false)),
+		"bonus_gold": int(current_event_cfg.get("completion_bonus_gold", 0)),
+		"maintenance_cells": maintenance_cells,
+		"last_summary": last_event_summary,
+	}
 
 
 func get_scheduler_cfg() -> Dictionary:
@@ -558,8 +890,8 @@ func _record_ledger(category: String, signed_amount: int, label: String) -> void
 
 
 func get_ledger_net_profit() -> int:
-	var income := int(ledger.get("order_income", 0)) + int(ledger.get("demolish_refund", 0))
-	var expense := int(ledger.get("build_expense", 0)) + int(ledger.get("agv_expense", 0)) + int(ledger.get("upkeep_expense", 0)) + int(ledger.get("penalty_expense", 0))
+	var income := int(ledger.get("order_income", 0)) + int(ledger.get("event_income", 0)) + int(ledger.get("demolish_refund", 0))
+	var expense := int(ledger.get("build_expense", 0)) + int(ledger.get("upgrade_expense", 0)) + int(ledger.get("agv_expense", 0)) + int(ledger.get("upkeep_expense", 0)) + int(ledger.get("penalty_expense", 0))
 	return income - expense
 
 
@@ -613,6 +945,18 @@ func get_analytics_summary() -> Dictionary:
 		"sorter_routed": sorter_routed_total,
 		"conveyor_agv_pickups": conveyor_agv_pickups_total,
 		"heavy_batch_trips": heavy_batch_trips_total,
+		"upgrade_levels": upgrade_levels.duplicate(),
+		"upgrades_purchased": upgrades_purchased_total,
+		"expansions_unlocked": expansions_unlocked_total,
+		"expansions_total": expansion_zones.size(),
+		"shelf_capacity": get_building_capacity("shelf"),
+		"pick_speed_mult": get_pick_pack_speed_mult(),
+		"agv_speed_mult": get_agv_speed_mult(),
+		"agv_battery_mult": get_agv_battery_mult(),
+		"orders_completed_by_type": orders_completed_by_type.duplicate(),
+		"events_triggered": events_triggered_total,
+		"events_succeeded": events_succeeded_total,
+		"event_bonus_earned": event_bonus_earned_total,
 	}
 
 
@@ -862,6 +1206,13 @@ func get_cell_summary(cell: Vector2i) -> Dictionary:
 			]
 			demolishable = true
 			refund = get_demolish_refund(cell)
+		WarehouseGrid.TileType.LOCKED:
+			var z := get_expansion_zone_at_cell(cell)
+			title = str(z.get("name", "未解锁扩建区"))
+			detail = "未解锁相邻仓储区 · 解锁费用 %dG（按 U 或检视模式点击解锁）" % int(z.get("cost", 180))
+			demolishable = false
+	if grid.is_cell_blocked(cell):
+		detail = "[临时检修禁行区] 剩余 %.0f秒 · 机器人自动绕行" % maxf(0.0, event_timer)
 	# Append live AGV info if an AGV is currently on this cell
 	for agv in agvs:
 		if agv["grid_pos"] == cell:
@@ -920,6 +1271,11 @@ func can_build(cell: Vector2i, building_key: String) -> Dictionary:
 	var bcfg := get_building_cfg(building_key)
 	if bcfg.is_empty():
 		return {"ok": false, "reason": "未知建筑类型"}
+	if grid.get_tile(cell) == WarehouseGrid.TileType.LOCKED:
+		var z := get_expansion_zone_at_cell(cell)
+		return {"ok": false, "reason": "未解锁扩建区（需 %dG 解锁）" % int(z.get("cost", 180))}
+	if grid.is_cell_blocked(cell):
+		return {"ok": false, "reason": "临时检修禁行中，暂不可建造"}
 	if grid.get_tile(cell) != WarehouseGrid.TileType.FLOOR:
 		return {"ok": false, "reason": "该格已被占用"}
 	var tile_id := int(bcfg.get("tile_id", WarehouseGrid.TileType.SHELF))
@@ -964,6 +1320,8 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 	var tile_id := grid.get_tile(cell)
 	if tile_id == WarehouseGrid.TileType.FLOOR:
 		return {"ok": false, "reason": "该格无可拆除建筑", "refund": 0}
+	if tile_id == WarehouseGrid.TileType.LOCKED:
+		return {"ok": false, "reason": "未解锁扩建区不可拆除", "refund": 0}
 	if tile_id == WarehouseGrid.TileType.INBOUND or tile_id == WarehouseGrid.TileType.OUTBOUND:
 		return {"ok": false, "reason": "固定码头不可拆除", "refund": 0}
 
@@ -984,10 +1342,13 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 			for job in jobs:
 				var oidx := _find_order_index(int(job.get("order_id", -1)))
 				if oidx != -1:
-					orders[oidx]["state"] = "pending"
-					orders[oidx]["agv_id"] = -1
-					orders[oidx]["pick_station"] = Vector2i(-1, -1)
-					orders[oidx]["pack_progress"] = 0.0
+					var req := maxi(1, int(orders[oidx].get("qty_required", 1)))
+					orders[oidx]["qty_pending"] = mini(req, _order_qty_pending(orders[oidx]) + 1)
+					if req <= 1:
+						orders[oidx]["state"] = "pending"
+						orders[oidx]["agv_id"] = -1
+						orders[oidx]["pick_station"] = Vector2i(-1, -1)
+						orders[oidx]["pack_progress"] = 0.0
 			pick_stations.erase(cell)
 	elif tile_id == WarehouseGrid.TileType.CHARGER:
 		for agv in agvs:
@@ -1055,6 +1416,7 @@ func step(delta: float) -> void:
 	_prune_chargers()
 	_update_pick_stations(dt)
 	_update_conveyors(dt)
+	_update_events(dt)
 	_update_orders(dt)
 	if game_over:
 		return
@@ -1292,7 +1654,7 @@ func _update_docks(dt: float) -> void:
 # --- M1-2: Pick Station Multi-Job Concurrent Packing ---
 
 func _update_pick_stations(dt: float) -> void:
-	var pack_dur := maxf(0.2, get_pick_pack_duration())
+	var base_pack_dur := maxf(0.2, get_pick_pack_duration())
 	for cell_var in pick_stations.keys():
 		var cell: Vector2i = cell_var
 		var st: Dictionary = pick_stations[cell]
@@ -1300,7 +1662,9 @@ func _update_pick_stations(dt: float) -> void:
 		for job in jobs:
 			if str(job["status"]) != "packing":
 				continue
-			var prog := minf(1.0, float(job["progress"]) + dt / pack_dur)
+			var pmult := maxf(0.3, float(job.get("pack_time_mult", 1.0)))
+			var job_dur := maxf(0.2, base_pack_dur * pmult)
+			var prog := minf(1.0, float(job["progress"]) + dt / job_dur)
 			job["progress"] = prog
 			var oidx := _find_order_index(int(job["order_id"]))
 			if oidx != -1:
@@ -1310,17 +1674,23 @@ func _update_pick_stations(dt: float) -> void:
 				st["packed_count"] = int(st.get("packed_count", 0)) + 1
 				packed_orders_total += 1
 				if oidx != -1:
-					orders[oidx]["state"] = "packed"
+					if int(orders[oidx].get("qty_required", 1)) <= 1:
+						orders[oidx]["state"] = "packed"
 					orders[oidx]["pack_progress"] = 1.0
 
 
-func _remove_pick_station_job(order_id: int) -> void:
+func _remove_pick_station_job(order_id: int, pickup_agv_id: int = -1, remove_all: bool = true) -> void:
 	for st_var in pick_stations.values():
 		var st: Dictionary = st_var
 		var jobs: Array = st["jobs"]
 		for i in range(jobs.size() - 1, -1, -1):
-			if int(jobs[i]["order_id"]) == order_id:
-				jobs.remove_at(i)
+			if int(jobs[i]["order_id"]) != order_id:
+				continue
+			if pickup_agv_id != -1 and int(jobs[i].get("pickup_agv_id", -1)) != pickup_agv_id:
+				continue
+			jobs.remove_at(i)
+			if not remove_all:
+				return
 
 
 func _clear_pick_job_pickup_agv(order_id: int, agv_id: int) -> void:
@@ -1384,10 +1754,13 @@ func _remove_conveyor_items_at_cell(cell: Vector2i, restore_orders: bool = true)
 		if restore_orders and oid != -1:
 			var oidx := _find_order_index(oid)
 			if oidx != -1:
-				orders[oidx]["state"] = "pending"
-				orders[oidx]["agv_id"] = -1
-				orders[oidx]["pick_station"] = Vector2i(-1, -1)
-				orders[oidx]["pack_progress"] = 0.0
+				var req := maxi(1, int(orders[oidx].get("qty_required", 1)))
+				orders[oidx]["qty_pending"] = mini(req, _order_qty_pending(orders[oidx]) + 1)
+				if req <= 1:
+					orders[oidx]["state"] = "pending"
+					orders[oidx]["agv_id"] = -1
+					orders[oidx]["pick_station"] = Vector2i(-1, -1)
+					orders[oidx]["pack_progress"] = 0.0
 
 
 func _remove_conveyor_items_for_order(order_id: int) -> void:
@@ -1463,7 +1836,7 @@ func _update_conveyor_item_world_pos(item: Dictionary) -> void:
 
 func _has_pending_order_for_sku(sku: String) -> bool:
 	for order in orders:
-		if str(order["state"]) == "pending" and str(order["sku"]) == sku:
+		if _order_qty_pending(order) > 0 and str(order["sku"]) == sku:
 			return true
 	return false
 
@@ -1611,29 +1984,68 @@ func _decide_sorter_direction(cell: Vector2i, item: Dictionary) -> int:
 	return chosen
 
 
-func _complete_order_from_conveyor(item: Dictionary, ob_cell: Vector2i) -> void:
-	var oid := int(item.get("order_id", -1))
+func _deliver_order_unit(oid: int, ob_cell: Vector2i, via_conveyor: bool) -> Dictionary:
 	var oidx := _find_order_index(oid)
 	if oidx == -1:
-		return
+		return {"completed": false, "reward": 0, "partial": false}
 	var order: Dictionary = orders[oidx]
+	var qty_req := maxi(1, int(order.get("qty_required", 1)))
+	var qty_del := int(order.get("qty_delivered", 0)) + 1
+	order["qty_delivered"] = qty_del
+
+	if outbound_docks.has(ob_cell):
+		outbound_docks[ob_cell]["dispatched_count"] = int(outbound_docks[ob_cell]["dispatched_count"]) + 1
+
+	if qty_del < qty_req:
+		_add_float_text(grid.cell_to_world(ob_cell), "大宗 %d/%d" % [qty_del, qty_req], Color(0.32, 0.94, 0.62))
+		return {"completed": false, "reward": 0, "partial": true}
+
 	var econ_cfg: Dictionary = config.get("economy", {})
 	var reward := int(order["reward"])
 	if bool(order.get("from_shelf", false)):
 		reward += int(econ_cfg.get("shelf_bonus", 12))
 	reward += int(econ_cfg.get("pick_station_bonus", 10))
 
+	# M2-5: Early delivery / intact cold-chain bonus
+	var dl := maxf(1.0, float(order.get("deadline", 30.0)))
+	var t_left := maxf(0.0, float(order.get("time_left", 0.0)))
+	var early_ratio := float(order.get("early_bonus_ratio", 0.0))
+	var early_th := float(order.get("early_threshold_ratio", 0.35))
+	var early_bonus := 0
+	if early_ratio > 0.0 and (t_left / dl) >= early_th:
+		early_bonus = int(round(float(order["reward"]) * early_ratio))
+		reward += early_bonus
+		early_bonuses_earned_total += early_bonus
+
+	# M2-6: Active event reward bonus (e.g. Promo Surge +30% / Rush Sprint +25%)
+	if event_state == "active":
+		var ev_ratio := float(current_event_cfg.get("reward_bonus_ratio", 0.0))
+		if ev_ratio > 0.0:
+			reward += int(round(float(order["reward"]) * ev_ratio))
+		event_orders_completed += 1
+
+	var otype := str(order.get("order_type", "normal"))
+	var badge := str(order.get("type_label", "普通"))
 	gold += reward
 	total_earned += reward
 	completed_orders += 1
-	conveyor_delivered_total += 1
+	if via_conveyor:
+		conveyor_delivered_total += 1
+	orders_completed_by_type[otype] = int(orders_completed_by_type.get(otype, 0)) + 1
 	completed_order_times.append(elapsed_time)
-	_record_ledger("order_income", reward, "传送带交付 #%d" % oid)
-	if outbound_docks.has(ob_cell):
-		outbound_docks[ob_cell]["dispatched_count"] = int(outbound_docks[ob_cell]["dispatched_count"]) + 1
+	var src_tag := "传送带" if via_conveyor else "订单"
+	var bonus_tag := "(速达+%d)" % early_bonus if early_bonus > 0 else ""
+	_record_ledger("order_income", reward, "%s[%s]#%d%s" % [src_tag, badge, oid, bonus_tag])
 	orders.remove_at(oidx)
-	events.append("deliver")
-	_add_float_text(grid.cell_to_world(ob_cell), "+%dG" % reward, Color(0.28, 0.96, 0.68))
+	return {"completed": true, "reward": reward, "partial": false, "early_bonus": early_bonus}
+
+
+func _complete_order_from_conveyor(item: Dictionary, ob_cell: Vector2i) -> void:
+	var oid := int(item.get("order_id", -1))
+	var res := _deliver_order_unit(oid, ob_cell, true)
+	if bool(res["completed"]):
+		events.append("deliver")
+		_add_float_text(grid.cell_to_world(ob_cell), "+%dG" % int(res["reward"]), Color(0.28, 0.96, 0.68))
 
 
 func _ingest_conveyor_item_to_pick(item: Dictionary, ps_cell: Vector2i) -> bool:
@@ -1647,7 +2059,7 @@ func _ingest_conveyor_item_to_pick(item: Dictionary, ps_cell: Vector2i) -> bool:
 	var best_tleft := 999999.0
 	for i in range(orders.size()):
 		var o: Dictionary = orders[i]
-		if str(o["state"]) == "pending" and str(o["sku"]) == sku:
+		if _order_qty_pending(o) > 0 and str(o["sku"]) == sku:
 			var tl := float(o.get("time_left", 99.0))
 			if tl < best_tleft:
 				best_tleft = tl
@@ -1663,9 +2075,12 @@ func _ingest_conveyor_item_to_pick(item: Dictionary, ps_cell: Vector2i) -> bool:
 		"progress": 0.0,
 		"status": "packing",
 		"pickup_agv_id": -1,
+		"pack_time_mult": float(order.get("pack_time_mult", 1.0)),
 	})
-	order["state"] = "packing"
-	order["agv_id"] = -1
+	order["qty_pending"] = maxi(0, _order_qty_pending(order) - 1)
+	if int(order.get("qty_required", 1)) <= 1:
+		order["state"] = "packing"
+		order["agv_id"] = -1
 	order["from_shelf"] = bool(item.get("from_shelf", false))
 	order["pick_station"] = ps_cell
 	order["pack_progress"] = 0.0
@@ -1883,19 +2298,189 @@ func _update_conveyors(dt: float) -> void:
 			conveyor_items.remove_at(rem_idx)
 
 
-# --- Orders ---
+# --- M2-6: Peak Promotion Events & Random Operational Conditions ---
+
+func trigger_event(event_id: String = "", skip_preview: bool = false) -> bool:
+	var ev_cfg: Dictionary = config.get("events", {})
+	var types: Dictionary = ev_cfg.get("types", {})
+	if types.is_empty():
+		return false
+	var chosen_id := event_id
+	if chosen_id == "" or not types.has(chosen_id):
+		var cycle: Array = ev_cfg.get("cycle_order", [])
+		if cycle.size() > 0:
+			chosen_id = str(cycle[event_cycle_idx % cycle.size()])
+			event_cycle_idx += 1
+		else:
+			chosen_id = str(types.keys()[0])
+	if not types.has(chosen_id):
+		return false
+
+	if event_state == "active":
+		_clear_event_world_effects()
+
+	current_event_id = chosen_id
+	current_event_cfg = types[chosen_id]
+	if skip_preview:
+		_activate_event()
+	else:
+		event_state = "preview"
+		event_duration = float(ev_cfg.get("preview_duration_sec", 7.0))
+		event_timer = event_duration
+		events.append("event_warn")
+	return true
+
+
+func _update_events(dt: float) -> void:
+	var ev_cfg: Dictionary = config.get("events", {})
+	var types: Dictionary = ev_cfg.get("types", {})
+	if types.is_empty():
+		return
+
+	if event_state == "idle":
+		event_cooldown -= dt
+		if event_cooldown <= 0.0:
+			trigger_event("", false)
+	elif event_state == "preview":
+		event_timer -= dt
+		if event_timer <= 0.0:
+			_activate_event()
+	elif event_state == "active":
+		event_timer -= dt
+		if event_timer <= 0.0:
+			_settle_active_event()
+
+
+func _pick_maintenance_zone_cells(zw: int, zh: int) -> Array[Vector2i]:
+	var best_patch: Array[Vector2i] = []
+	var best_score := -999999
+	var cx := grid.width / 2
+	var cy := mini(grid.height - 2, 6)
+	for y in range(1, grid.height - zh):
+		for x in range(3, grid.width - zw - 2):
+			var patch: Array[Vector2i] = []
+			var valid := true
+			for dy in range(zh):
+				for dx in range(zw):
+					var c := Vector2i(x + dx, y + dy)
+					if grid.get_tile(c) != WarehouseGrid.TileType.FLOOR:
+						valid = false
+						break
+					patch.append(c)
+				if not valid:
+					break
+			if not valid:
+				continue
+			if grid.would_block_docks_batch(patch):
+				continue
+			var dist := absi(x - cx) + absi(y - cy)
+			var score := 100 - dist * 2
+			if score > best_score:
+				best_score = score
+				best_patch = patch
+	return best_patch
+
+
+func _activate_event() -> void:
+	event_state = "active"
+	event_duration = float(current_event_cfg.get("duration_sec", 24.0))
+	event_timer = event_duration
+	event_orders_completed = 0
+	event_timeouts_occurred = 0
+	events_triggered_total += 1
+	events.append("event_warn")
+
+	if current_event_id == "maintenance_zone":
+		var zw := int(current_event_cfg.get("zone_width", 2))
+		var zh := int(current_event_cfg.get("zone_height", 2))
+		var patch := _pick_maintenance_zone_cells(zw, zh)
+		if patch.size() > 0:
+			maintenance_cells = patch
+			grid.set_blocked_cells(patch)
+			# Safely relocate any AGV currently standing inside the newly blocked zone
+			for agv in agvs:
+				if grid.is_cell_blocked(agv["grid_pos"]):
+					var esc := _find_nearest_walkable_cell(agv["grid_pos"])
+					if esc != Vector2i(-1, -1):
+						agv["grid_pos"] = esc
+						agv["world_pos"] = grid.cell_to_world(esc)
+			_repath_affected_agvs()
+
+	var imm_express := int(current_event_cfg.get("immediate_express_count", 0))
+	if imm_express > 0:
+		var orders_cfg: Dictionary = config.get("orders", {})
+		var max_active := int(orders_cfg.get("max_active", 6)) + int(current_event_cfg.get("extra_max_active", 2))
+		for _i in range(imm_express):
+			if orders.size() < max_active:
+				_spawn_order("express")
+
+
+func _find_nearest_walkable_cell(origin: Vector2i) -> Vector2i:
+	for r in range(1, 6):
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				var c := origin + Vector2i(dx, dy)
+				if grid.is_walkable(c):
+					return c
+	return Vector2i(-1, -1)
+
+
+func _clear_event_world_effects() -> void:
+	if maintenance_cells.size() > 0:
+		maintenance_cells.clear()
+		grid.clear_blocked_cells()
+
+
+func _settle_active_event() -> void:
+	var ev_name := str(current_event_cfg.get("name", current_event_id))
+	var target := int(current_event_cfg.get("target_orders", 3))
+	var req_zero := bool(current_event_cfg.get("require_zero_timeouts", false))
+	var bonus := int(current_event_cfg.get("completion_bonus_gold", 150))
+	var ok_orders := event_orders_completed >= target
+	var ok_zero := (not req_zero) or (event_timeouts_occurred == 0)
+	var succeeded := ok_orders and ok_zero
+
+	_clear_event_world_effects()
+
+	if succeeded and bonus > 0:
+		gold += bonus
+		total_earned += bonus
+		events_succeeded_total += 1
+		event_bonus_earned_total += bonus
+		_record_ledger("event_income", bonus, "事件结算：%s" % ev_name)
+		events.append("event_reward")
+		last_event_summary = "事件达成：%s（%d/%d单）奖 +%dG" % [ev_name, event_orders_completed, target, bonus]
+		alerts.append(last_event_summary)
+		_add_float_text(grid.get_world_size() * 0.5, "%s达成 +%dG!" % [ev_name, bonus], Color(0.99, 0.86, 0.30))
+	else:
+		last_event_summary = "事件结束：%s（交付 %d/%d，超时 %d）" % [ev_name, event_orders_completed, target, event_timeouts_occurred]
+		alerts.append(last_event_summary)
+
+	var ev_cfg: Dictionary = config.get("events", {})
+	event_state = "idle"
+	event_cooldown = float(ev_cfg.get("interval_sec", 38.0))
+	current_event_id = ""
+	current_event_cfg = {}
+	event_timer = 0.0
+	event_duration = 0.0
+
+
+# --- Orders (M2-5: 4 Differentiated Order Types) ---
 
 func _update_orders(dt: float) -> void:
 	var orders_cfg: Dictionary = config.get("orders", {})
 	var max_active := int(orders_cfg.get("max_active", 6))
 	var spawn_interval := float(orders_cfg.get("spawn_interval", 4.4))
+	if event_state == "active":
+		spawn_interval *= float(current_event_cfg.get("spawn_interval_mult", 1.0))
+		max_active += int(current_event_cfg.get("extra_max_active", 0))
 	var econ_cfg: Dictionary = config.get("economy", {})
 	var timeout_penalty := int(econ_cfg.get("timeout_penalty", 25))
 
 	_order_spawn_timer -= dt
 	if _order_spawn_timer <= 0.0:
 		var speed_factor := clampf(1.0 - elapsed_time * 0.0022, 0.58, 1.0)
-		_order_spawn_timer = spawn_interval * speed_factor
+		_order_spawn_timer = maxf(0.8, spawn_interval * speed_factor)
 		if orders.size() < max_active:
 			_spawn_order()
 
@@ -1909,55 +2494,114 @@ func _update_orders(dt: float) -> void:
 		_handle_order_timeout(oid, timeout_penalty)
 
 
-func _spawn_order() -> void:
+func _pick_order_type() -> String:
+	var type_order := get_order_type_order()
+	var total_w := 0.0
+	var weights: Array[float] = []
+	for tid in type_order:
+		var tcfg := get_order_type_cfg(tid)
+		var w := float(int(tcfg.get("weight", 20)))
+		if event_state == "active":
+			if tid == "express":
+				w *= float(current_event_cfg.get("express_weight_mult", 1.0))
+			elif tid == "fragile":
+				w *= float(current_event_cfg.get("fragile_weight_mult", 1.0))
+		weights.append(w)
+		total_w += w
+	if total_w <= 0.0:
+		return "normal"
+	var roll := _rng.randf() * total_w
+	var acc := 0.0
+	for i in range(type_order.size()):
+		acc += weights[i]
+		if roll <= acc:
+			return type_order[i]
+	return type_order[0]
+
+
+func _spawn_order(forced_type: String = "") -> Dictionary:
 	var orders_cfg: Dictionary = config.get("orders", {})
+	var econ_cfg: Dictionary = config.get("economy", {})
 	var sku_dict: Dictionary = _sku_list[_rng.randi_range(0, _sku_list.size() - 1)]
 	var sku_id := str(sku_dict.get("id", "elec"))
+	var otype := forced_type if (forced_type != "" and orders_cfg.get("types", {}).has(forced_type)) else _pick_order_type()
+	var tcfg := get_order_type_cfg(otype)
+
 	var base_reward := int(orders_cfg.get("base_reward", 42))
 	var reward_var := int(orders_cfg.get("reward_variance", 18))
+	var raw_reward := base_reward + _rng.randi_range(0, reward_var)
+	var reward := maxi(10, int(round(float(raw_reward) * float(tcfg.get("reward_mult", 1.0)))))
+
 	var base_dl := float(orders_cfg.get("base_deadline", 36.0))
 	var dl_var := float(orders_cfg.get("deadline_variance", 8.0))
-	var dl := base_dl + _rng.randf_range(-dl_var * 0.30, dl_var)
+	var raw_dl := base_dl + _rng.randf_range(-dl_var * 0.30, dl_var)
+	var dl := maxf(10.0, raw_dl * float(tcfg.get("deadline_mult", 1.0)))
 
-	orders.append({
+	var base_pen := int(econ_cfg.get("timeout_penalty", 25))
+	var penalty := maxi(5, int(round(float(base_pen) * float(tcfg.get("penalty_mult", 1.0)))))
+	var qty := maxi(1, int(tcfg.get("quantity", 1)))
+
+	var order := {
 		"id": _next_order_id,
 		"sku": sku_id,
-		"reward": base_reward + _rng.randi_range(0, reward_var),
+		"order_type": otype,
+		"type_name": str(tcfg.get("name", "普通件")),
+		"type_label": str(tcfg.get("badge", "普通")),
+		"type_color": str(tcfg.get("color", "#38bdf8")),
+		"reward": reward,
+		"penalty": penalty,
 		"deadline": dl,
 		"time_left": dl,
-		"state": "pending", # pending -> to_pick -> to_pack -> packing -> packed -> delivering
+		"qty_required": qty,
+		"qty_pending": qty,
+		"qty_delivered": 0,
+		"pack_time_mult": float(tcfg.get("pack_time_mult", 1.0)),
+		"agv_speed_mult": float(tcfg.get("agv_speed_mult", 1.0)),
+		"early_bonus_ratio": float(tcfg.get("early_bonus_ratio", 0.0)),
+		"early_threshold_ratio": float(tcfg.get("early_threshold_ratio", 0.35)),
+		"priority_bonus": float(tcfg.get("priority_bonus", 0.0)),
+		"state": "pending",
 		"agv_id": -1,
 		"from_shelf": false,
 		"pick_station": Vector2i(-1, -1),
 		"pack_progress": 0.0,
-	})
+	}
+	orders.append(order)
+	orders_spawned_by_type[otype] = int(orders_spawned_by_type.get(otype, 0)) + 1
 	_next_order_id += 1
+	return order
 
 
-func _handle_order_timeout(order_id: int, penalty: int) -> void:
+func _handle_order_timeout(order_id: int, default_penalty: int) -> void:
 	var idx := _find_order_index(order_id)
 	if idx == -1:
 		return
+	var order: Dictionary = orders[idx]
+	var penalty := int(order.get("penalty", default_penalty))
+	var otype := str(order.get("order_type", "normal"))
+	var badge := str(order.get("type_label", "普通"))
 	orders.remove_at(idx)
-	_remove_pick_station_job(order_id)
+	_remove_pick_station_job(order_id, -1, true)
 	_remove_conveyor_items_for_order(order_id)
 
 	timeouts += 1
+	timeouts_by_type[otype] = int(timeouts_by_type.get(otype, 0)) + 1
+	if event_state == "active":
+		event_timeouts_occurred += 1
 	gold -= penalty
-	_record_ledger("penalty_expense", -penalty, "订单 #%d 超时罚款" % order_id)
+	_record_ledger("penalty_expense", -penalty, "[%s]#%d 超时罚款" % [badge, order_id])
 	events.append("timeout")
 
 	var outbounds := grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)
 	var fx_pos := grid.get_world_size() * 0.5
 	if outbounds.size() > 0:
 		fx_pos = grid.cell_to_world(outbounds[0])
-	_add_float_text(fx_pos, "-%dG" % penalty, Color(0.96, 0.32, 0.36))
+	_add_float_text(fx_pos, "%s超时 -%dG" % [badge, penalty], Color(0.96, 0.32, 0.36))
 
 	for agv in agvs:
 		var batch_oids: Array = agv.get("batch_order_ids", [])
 		if int(agv["order_id"]) == order_id:
 			if batch_oids.size() > 0:
-				# Promote next order in heavy AGV batch instead of aborting entire batch
 				agv["order_id"] = int(batch_oids[0])
 				batch_oids.remove_at(0)
 				_remove_agv_cargo_for_order(agv, order_id)
@@ -2023,8 +2667,9 @@ func _compute_order_urgency(order: Dictionary, sched_cfg: Dictionary) -> Diction
 	var urgent_th := float(sched_cfg.get("urgent_threshold_sec", 12.0))
 	var urgency_w := float(sched_cfg.get("urgency_weight", 22.0))
 	var urgent_bonus := float(sched_cfg.get("urgent_bonus", 16.0))
-	var is_urgent := t_left <= urgent_th or ratio >= 0.70
-	var score := ratio * urgency_w + (urgent_bonus if is_urgent else 0.0)
+	var is_urgent := t_left <= urgent_th or ratio >= 0.70 or str(order.get("order_type", "normal")) == "express"
+	var type_prio := float(order.get("priority_bonus", 0.0))
+	var score := ratio * urgency_w + (urgent_bonus if (t_left <= urgent_th or ratio >= 0.70) else 0.0) + type_prio
 	return {"score": score, "ratio": ratio, "urgent": is_urgent}
 
 
@@ -2181,7 +2826,7 @@ func _dispatch_tasks() -> void:
 
 			# Candidate Type B: Pending orders (Conveyor endpoint / Shelf / Inbound -> Pick Station)
 			for order in orders:
-				if str(order["state"]) != "pending":
+				if _order_qty_pending(order) <= 0:
 					continue
 				var sku := str(order["sku"])
 				var pickup_info := _find_pickup_for_sku(from_cell, sku)
@@ -2315,8 +2960,10 @@ func _dispatch_tasks() -> void:
 				ok_res = _reserve_inbound_out(best_ib, sku)
 			if ok_res:
 				pick_stations[best_ps]["reserved_in"] = int(pick_stations[best_ps]["reserved_in"]) + 1
-				order["state"] = "to_pick"
-				order["agv_id"] = int(chosen["id"])
+				order["qty_pending"] = maxi(0, _order_qty_pending(order) - 1)
+				if int(order.get("qty_required", 1)) <= 1 or str(order["state"]) == "pending":
+					order["state"] = "to_pick"
+					order["agv_id"] = int(chosen["id"])
 				order["from_shelf"] = best_shelf != Vector2i(-1, -1)
 				order["pick_station"] = best_ps
 				chosen["state"] = "to_pickup"
@@ -2782,17 +3429,18 @@ func _drain_agv_battery(agv: Dictionary, rate_per_sec: float, dt: float) -> void
 
 func _update_agvs(dt: float) -> void:
 	var charge_rate := get_charger_rate()
+	var agv_spd_upgrade_mult := get_agv_speed_mult()
 
 	for agv in agvs:
 		var tcfg := get_agv_type_cfg(str(agv.get("type", "standard")))
-		var base_speed := float(tcfg.get("speed_cells_per_sec", 3.4)) * grid.cell_size
+		var base_speed := float(tcfg.get("speed_cells_per_sec", 3.4)) * agv_spd_upgrade_mult * grid.cell_size
 		var pickup_dur := float(tcfg.get("pickup_duration", 0.45))
 		var drop_dur := float(tcfg.get("dropoff_duration", 0.35))
 		var drain_move := float(tcfg.get("drain_move_per_sec", 2.2))
 		var drain_carry := float(tcfg.get("drain_carry_per_sec", 3.6))
 		var drain_idle := float(tcfg.get("drain_idle_per_sec", 0.15))
 		var depleted_mult := float(tcfg.get("depleted_speed_multiplier", 0.38))
-		var resume_th := float(tcfg.get("resume_battery_threshold", 95.0))
+		var resume_th := get_resume_battery_threshold(str(agv.get("type", "standard")))
 
 		agv["no_charger_alert_cooldown"] = maxf(0.0, float(agv.get("no_charger_alert_cooldown", 0.0)) - dt)
 		agv_total_time += dt
@@ -2860,7 +3508,12 @@ func _update_agvs(dt: float) -> void:
 				_drain_agv_battery(agv, drain_rate, dt)
 			else:
 				_drain_agv_battery(agv, drain_idle, dt)
-			var eff_speed := base_speed * (depleted_mult if float(agv.get("battery", 100.0)) <= 0.001 else 1.0)
+			var cargo_spd_mult := 1.0
+			if has_cargo and int(agv.get("order_id", -1)) != -1:
+				var c_oidx := _find_order_index(int(agv["order_id"]))
+				if c_oidx != -1:
+					cargo_spd_mult = clampf(float(orders[c_oidx].get("agv_speed_mult", 1.0)), 0.4, 2.0)
+			var eff_speed := base_speed * cargo_spd_mult * (depleted_mult if float(agv.get("battery", 100.0)) <= 0.001 else 1.0)
 			var arrived := _advance_agv_along_path(agv, eff_speed, dt)
 			if arrived:
 				var target: Vector2i = agv["target_cell"]
@@ -3258,8 +3911,9 @@ func _finish_pickup(agv: Dictionary) -> void:
 			if oidx == -1:
 				continue
 			var order: Dictionary = orders[oidx]
-			_remove_pick_station_job(oid)
-			order["state"] = "delivering"
+			_remove_pick_station_job(oid, int(agv["id"]), false)
+			if int(order.get("qty_required", 1)) <= 1:
+				order["state"] = "delivering"
 			loaded_cargo.append({"sku": str(order["sku"]), "packed": true, "order_id": oid})
 			valid_oids.append(oid)
 		if loaded_cargo.is_empty():
@@ -3322,42 +3976,34 @@ func _finish_dropoff(agv: Dictionary) -> void:
 					"progress": 0.0,
 					"status": "packing",
 					"pickup_agv_id": -1,
+					"pack_time_mult": float(orders[oidx].get("pack_time_mult", 1.0)),
 				})
-				orders[oidx]["state"] = "packing"
-				orders[oidx]["agv_id"] = -1
+				if int(orders[oidx].get("qty_required", 1)) <= 1:
+					orders[oidx]["state"] = "packing"
+					orders[oidx]["agv_id"] = -1
 				orders[oidx]["pack_progress"] = 0.0
 		_reset_agv_to_idle(agv)
 		return
 
 	if tt == "order_to_outbound":
-		var all_oids: Array[int] = []
-		if int(agv["order_id"]) != -1:
-			all_oids.append(int(agv["order_id"]))
-		for boid in agv.get("batch_order_ids", []):
-			if not all_oids.has(int(boid)):
-				all_oids.append(int(boid))
-		var econ_cfg: Dictionary = config.get("economy", {})
+		var cargo_list: Array = agv.get("cargo", [])
+		var deliver_oids: Array[int] = []
+		for ce in cargo_list:
+			var coid := int(ce.get("order_id", -1))
+			if coid != -1:
+				deliver_oids.append(coid)
+		if deliver_oids.is_empty():
+			if int(agv["order_id"]) != -1:
+				deliver_oids.append(int(agv["order_id"]))
+			for boid in agv.get("batch_order_ids", []):
+				deliver_oids.append(int(boid))
 		var total_reward := 0
 		var delivered_n := 0
-		for oid in all_oids:
-			var oidx := _find_order_index(oid)
-			if oidx == -1:
-				continue
-			var order: Dictionary = orders[oidx]
-			var reward := int(order["reward"])
-			if bool(order["from_shelf"]):
-				reward += int(econ_cfg.get("shelf_bonus", 12))
-			reward += int(econ_cfg.get("pick_station_bonus", 10))
-			gold += reward
-			total_earned += reward
-			total_reward += reward
-			completed_orders += 1
-			delivered_n += 1
-			completed_order_times.append(elapsed_time)
-			_record_ledger("order_income", reward, "订单 #%d 交付" % oid)
-			if outbound_docks.has(finished_dock_cell):
-				outbound_docks[finished_dock_cell]["dispatched_count"] = int(outbound_docks[finished_dock_cell]["dispatched_count"]) + 1
-			orders.remove_at(oidx)
+		for oid in deliver_oids:
+			var res := _deliver_order_unit(oid, finished_dock_cell, false)
+			if bool(res["completed"]):
+				total_reward += int(res["reward"])
+				delivered_n += 1
 		if delivered_n > 0:
 			events.append("deliver")
 			var txt := ("+%dG (×%d)" % [total_reward, delivered_n]) if delivered_n > 1 else ("+%dG" % total_reward)
@@ -3434,34 +4080,52 @@ func _abort_agv_task(agv: Dictionary, restore_order: bool = true) -> void:
 		if pick_stations.has(ps_cell):
 			pick_stations[ps_cell]["reserved_in"] = maxi(0, int(pick_stations[ps_cell]["reserved_in"]) - 1)
 		if restore_order and oidx != -1:
-			orders[oidx]["state"] = "pending"
-			orders[oidx]["agv_id"] = -1
-			orders[oidx]["pick_station"] = Vector2i(-1, -1)
+			var req := maxi(1, int(orders[oidx].get("qty_required", 1)))
+			orders[oidx]["qty_pending"] = mini(req, _order_qty_pending(orders[oidx]) + 1)
+			if req <= 1:
+				orders[oidx]["state"] = "pending"
+				orders[oidx]["agv_id"] = -1
+				orders[oidx]["pick_station"] = Vector2i(-1, -1)
 	elif tt == "conveyor_to_outbound":
 		var oidx := _find_order_index(oid)
 		if restore_order and oidx != -1:
-			orders[oidx]["state"] = "on_conveyor" if _find_conveyor_item_index(conv_iid) != -1 else "pending"
+			if _find_conveyor_item_index(conv_iid) != -1:
+				orders[oidx]["state"] = "on_conveyor"
+			else:
+				var req := maxi(1, int(orders[oidx].get("qty_required", 1)))
+				orders[oidx]["qty_pending"] = mini(req, _order_qty_pending(orders[oidx]) + 1)
+				if req <= 1:
+					orders[oidx]["state"] = "pending"
 			orders[oidx]["agv_id"] = -1
 	elif tt == "order_to_outbound":
 		var all_oids: Array[int] = []
-		if oid != -1:
-			all_oids.append(oid)
-		for boid in agv.get("batch_order_ids", []):
-			if not all_oids.has(int(boid)):
+		var cargo_list: Array = agv.get("cargo", [])
+		if cargo_list.size() > 0:
+			for ce in cargo_list:
+				var coid := int(ce.get("order_id", -1))
+				if coid != -1:
+					all_oids.append(coid)
+		else:
+			if oid != -1:
+				all_oids.append(oid)
+			for boid in agv.get("batch_order_ids", []):
 				all_oids.append(int(boid))
 		for one_oid in all_oids:
 			var oidx := _find_order_index(one_oid)
 			if carrying == "":
 				_clear_pick_job_pickup_agv(one_oid, int(agv["id"]))
-				if restore_order and oidx != -1:
+				if restore_order and oidx != -1 and int(orders[oidx].get("qty_required", 1)) <= 1:
 					orders[oidx]["state"] = "packed"
 					orders[oidx]["agv_id"] = -1
 			else:
 				if restore_order and oidx != -1:
-					orders[oidx]["state"] = "pending"
-					orders[oidx]["agv_id"] = -1
-					orders[oidx]["pick_station"] = Vector2i(-1, -1)
-					orders[oidx]["pack_progress"] = 0.0
+					var req := maxi(1, int(orders[oidx].get("qty_required", 1)))
+					orders[oidx]["qty_pending"] = mini(req, _order_qty_pending(orders[oidx]) + 1)
+					if req <= 1:
+						orders[oidx]["state"] = "pending"
+						orders[oidx]["agv_id"] = -1
+						orders[oidx]["pick_station"] = Vector2i(-1, -1)
+						orders[oidx]["pack_progress"] = 0.0
 
 	_reset_agv_to_idle(agv)
 

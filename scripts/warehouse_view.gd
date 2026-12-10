@@ -40,6 +40,10 @@ var _tex_agv_standard: Texture2D
 var _tex_agv_fast: Texture2D
 var _tex_agv_heavy: Texture2D
 var _tex_crate: Texture2D
+var _tex_floor_locked: Texture2D
+var _tex_hazard_block: Texture2D
+var _tex_ico_locked: Texture2D
+var _tex_ico_wrench: Texture2D
 
 
 func _ready() -> void:
@@ -80,6 +84,10 @@ func _load_textures() -> void:
 	_tex_agv_fast = _load_tex("res://assets/sprites/agv_fast.png")
 	_tex_agv_heavy = _load_tex("res://assets/sprites/agv_heavy.png")
 	_tex_crate = _load_tex("res://assets/sprites/crate_neutral.png")
+	_tex_floor_locked = _load_tex("res://assets/sprites/floor_locked.png")
+	_tex_hazard_block = _load_tex("res://assets/sprites/hazard_block.png")
+	_tex_ico_locked = _load_tex("res://assets/ui/ico_locked.png")
+	_tex_ico_wrench = _load_tex("res://assets/ui/ico_wrench.png")
 
 
 func _create_2d_quad_mesh() -> ArrayMesh:
@@ -238,24 +246,32 @@ func _update_multimeshes() -> void:
 		_cargo_mm.set_instance_color(cargo_idx, col)
 		cargo_idx += 1
 
-	# 3. Shelf multi-SKU cargo crates rendered in CargoMultiMesh (up to 4 slots per shelf)
-	var slot_offsets: Array[Vector2] = [
+	# 3. Shelf multi-SKU cargo crates rendered in CargoMultiMesh (supports upgraded 4..10 slot shelves!)
+	var slot_offsets_4: Array[Vector2] = [
 		Vector2(-0.21, -0.23),
 		Vector2(0.21, -0.23),
 		Vector2(-0.21, 0.14),
 		Vector2(0.21, 0.14),
 	]
-	var crate_size := Vector2(cs * 0.33, cs * 0.33)
+	var slot_offsets_8: Array[Vector2] = [
+		Vector2(-0.30, -0.24), Vector2(-0.10, -0.24), Vector2(0.10, -0.24), Vector2(0.30, -0.24),
+		Vector2(-0.30, 0.12), Vector2(-0.10, 0.12), Vector2(0.10, 0.12), Vector2(0.30, 0.12),
+	]
+	var crate_size_4 := Vector2(cs * 0.33, cs * 0.33)
+	var crate_size_8 := Vector2(cs * 0.22, cs * 0.22)
 	for shelf_cell_var in sim.grid.shelf_stock.keys():
 		var shelf_cell: Vector2i = shelf_cell_var
 		var items: Array = sim.grid.shelf_stock[shelf_cell]
 		var center := sim.grid.cell_to_world(shelf_cell)
-		for k in range(mini(items.size(), slot_offsets.size())):
+		var dense := items.size() > 4
+		var offsets := slot_offsets_8 if dense else slot_offsets_4
+		var csize := crate_size_8 if dense else crate_size_4
+		for k in range(mini(items.size(), offsets.size())):
 			if cargo_idx >= _cargo_mm.instance_count:
 				break
-			var crate_pos := center + slot_offsets[k] * cs
+			var crate_pos := center + offsets[k] * cs
 			var col := sim.get_sku_color(str(items[k])).lightened(0.22)
-			_cargo_mm.set_instance_transform_2d(cargo_idx, Transform2D(0.0, crate_size, 0.0, crate_pos))
+			_cargo_mm.set_instance_transform_2d(cargo_idx, Transform2D(0.0, csize, 0.0, crate_pos))
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
@@ -281,11 +297,13 @@ func _update_multimeshes() -> void:
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
-	# 5. Pick station active/packed parcels rendered in CargoMultiMesh (up to 3 slots)
+	# 5. Pick station active/packed parcels rendered in CargoMultiMesh (up to 5 slots when upgraded)
 	var pick_offsets: Array[Vector2] = [
-		Vector2(-0.26, -0.24),
+		Vector2(-0.28, -0.24),
+		Vector2(-0.14, -0.24),
 		Vector2(0.0, -0.24),
-		Vector2(0.26, -0.24),
+		Vector2(0.14, -0.24),
+		Vector2(0.28, -0.24),
 	]
 	var pick_crate_size := Vector2(cs * 0.24, cs * 0.24)
 	for ps_cell_var in sim.pick_stations.keys():
@@ -351,7 +369,14 @@ func _draw() -> void:
 			var tile := g.get_tile(cell)
 
 			# Base floor texture
-			if x < 2 and _tex_aisle != null:
+			if tile == WarehouseGrid.TileType.LOCKED:
+				if _tex_floor_locked != null:
+					draw_texture_rect(_tex_floor_locked, rect, false, Color(0.26, 0.31, 0.38, 1.0))
+				else:
+					draw_rect(rect, Color(0.10, 0.13, 0.18), true)
+				draw_rect(rect, Color(0.05, 0.07, 0.11, 0.45), true)
+				continue
+			elif x < 2 and _tex_aisle != null:
 				draw_texture_rect(_tex_aisle, rect, false, in_lane_tint)
 			elif x >= g.width - 2 and _tex_aisle != null:
 				draw_texture_rect(_tex_aisle, rect, false, out_lane_tint)
@@ -414,6 +439,49 @@ func _draw() -> void:
 	for y in range(g.height + 1):
 		var py := float(y) * cs
 		draw_line(Vector2(0.0, py), Vector2(world_size.x, py), grid_col, 1.0)
+
+	# M2-4: Locked Warehouse Expansion Zone banners & frames
+	for z in sim.expansion_zones:
+		if bool(z.get("unlocked", false)):
+			continue
+		var zr: Rect2i = z["rect"]
+		var zrect := Rect2(Vector2(float(zr.position.x) * cs, float(zr.position.y) * cs), Vector2(float(zr.size.x) * cs, float(zr.size.y) * cs))
+		var can_buy_z := sim.gold >= int(z.get("cost", 180))
+		var zborder := Color(0.98, 0.80, 0.26, 0.92) if can_buy_z else Color(0.42, 0.52, 0.64, 0.78)
+		draw_rect(zrect.grow(-2.0), zborder, false, 2.5)
+		var pill_w := minf(zrect.size.x - 24.0, 260.0)
+		var pill_h := 34.0
+		var pill_rect := Rect2(zrect.get_center() - Vector2(pill_w * 0.5, pill_h * 0.5), Vector2(pill_w, pill_h))
+		draw_rect(pill_rect, Color(0.07, 0.10, 0.16, 0.90), true)
+		draw_rect(pill_rect, zborder, false, 1.5)
+		if _tex_ico_locked != null:
+			draw_texture_rect(_tex_ico_locked, Rect2(pill_rect.position + Vector2(8.0, 7.0), Vector2(20.0, 20.0)), false, zborder)
+		var zlbl := "%s · %dG" % [str(z.get("name", "扩建区")), int(z.get("cost", 180))]
+		draw_string(font, pill_rect.position + Vector2(34.0, 22.0), zlbl, HORIZONTAL_ALIGNMENT_LEFT, pill_w - 40.0, 13, Color(0.96, 0.94, 0.82) if can_buy_z else Color(0.76, 0.84, 0.92))
+
+	# M2-6: Active Temporary Maintenance No-Go Zone overlay
+	if sim.maintenance_cells.size() > 0:
+		var min_x := 999
+		var min_y := 999
+		var max_x := -1
+		var max_y := -1
+		for mc in sim.maintenance_cells:
+			min_x = mini(min_x, mc.x)
+			min_y = mini(min_y, mc.y)
+			max_x = maxi(max_x, mc.x)
+			max_y = maxi(max_y, mc.y)
+			var mrect := Rect2(Vector2(float(mc.x) * cs, float(mc.y) * cs), Vector2(cs, cs))
+			if _tex_hazard_block != null:
+				draw_texture_rect(_tex_hazard_block, mrect.grow(-4.0), false, Color(0.98, 0.72, 0.22, 0.85))
+			draw_rect(mrect.grow(-2.0), Color(0.98, 0.62, 0.14, 0.34), true)
+			draw_rect(mrect.grow(-2.0), Color(1.0, 0.78, 0.20, 0.95), false, 2.0)
+		var z_box := Rect2(Vector2(float(min_x) * cs, float(min_y) * cs), Vector2(float(max_x - min_x + 1) * cs, float(max_y - min_y + 1) * cs))
+		var m_pill := Rect2(z_box.get_center() - Vector2(44.0, 13.0), Vector2(88.0, 26.0))
+		draw_rect(m_pill, Color(0.18, 0.10, 0.04, 0.94), true)
+		draw_rect(m_pill, Color(1.0, 0.76, 0.22, 0.96), false, 1.5)
+		if _tex_ico_wrench != null:
+			draw_texture_rect(_tex_ico_wrench, Rect2(m_pill.position + Vector2(5.0, 4.0), Vector2(16.0, 16.0)), false, Color(1.0, 0.84, 0.32))
+		draw_string(font, m_pill.position + Vector2(24.0, 17.0), "检修禁行", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.90, 0.56))
 
 	# M1-7: Optional Corridor Traffic Heatmap Overlay
 	if show_heatmap:

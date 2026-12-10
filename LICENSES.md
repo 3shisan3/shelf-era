@@ -54,6 +54,8 @@
 | `assets/sprites/sorter_hub.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_04.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/pad_conveyor.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_15.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 | `assets/sprites/pad_sorter.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_04.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
+| `assets/sprites/floor_locked.png` | `kenney-sokoban` / `PNG/Retina/Ground/ground_05.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
+| `assets/sprites/hazard_block.png` | `kenney-sokoban` / `PNG/Retina/Blocks/block_08.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 
 ### UI 贴图与图标（`assets/ui/`）
 
@@ -89,6 +91,14 @@
 | `assets/ui/ico_power.png` | `kenney-game-icons` / `PNG/White/1x/power.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_stats.png` | `kenney-game-icons` / `PNG/White/1x/barsVertical.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_sorter.png` | `kenney-game-icons` / `PNG/White/1x/share2.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_upgrade.png` | `kenney-game-icons` / `PNG/White/1x/gear.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_locked.png` | `kenney-game-icons` / `PNG/White/1x/locked.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_unlocked.png` | `kenney-game-icons` / `PNG/White/1x/unlocked.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_expand.png` | `kenney-game-icons` / `PNG/White/1x/larger.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_star.png` | `kenney-game-icons` / `PNG/White/1x/star.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_rush.png` | `kenney-game-icons` / `PNG/White/1x/exclamation.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_bulk.png` | `kenney-game-icons` / `PNG/White/1x/basket.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_event_win.png` | `kenney-game-icons` / `PNG/White/1x/trophy.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 
 ### 音效（`assets/audio/`）
 
@@ -105,6 +115,9 @@
 | `assets/audio/sfx_gameover.ogg` | `kenney-interface-sounds` / `Audio/minimize_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_charge.ogg` | `kenney-interface-sounds` / `Audio/maximize_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_low_battery.ogg` | `kenney-interface-sounds` / `Audio/error_006.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_upgrade.ogg` | `kenney-interface-sounds` / `Audio/confirmation_002.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_event_warn.ogg` | `kenney-interface-sounds` / `Audio/bong_001.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_event_reward.ogg` | `kenney-interface-sounds` / `Audio/maximize_008.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 
 ### 字体（`assets/fonts/`）
 

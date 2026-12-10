@@ -10,6 +10,7 @@ enum TileType {
 	OUTBOUND = 5,
 	CONVEYOR = 6,
 	SORTER = 7,
+	LOCKED = 8,
 }
 
 # Cardinal direction constants: 0=E, 1=S, 2=W, 3=N
@@ -37,6 +38,8 @@ var shelf_filter: Dictionary = {}
 var shelf_reserved_in: Dictionary = {}
 # Outgoing pickup SKU reservations: Vector2i -> Array[String]
 var shelf_reserved_out: Dictionary = {}
+# M2-6: Temporary maintenance / hazard no-go cells: Vector2i -> true
+var blocked_cells: Dictionary = {}
 
 var astar: AStarGrid2D = AStarGrid2D.new()
 
@@ -53,6 +56,7 @@ func setup(p_width: int, p_height: int, p_cell_size: float) -> void:
 	shelf_filter.clear()
 	shelf_reserved_in.clear()
 	shelf_reserved_out.clear()
+	blocked_cells.clear()
 
 	astar = AStarGrid2D.new()
 	astar.region = Rect2i(0, 0, width, height)
@@ -78,7 +82,27 @@ func get_tile(cell: Vector2i) -> int:
 
 
 func is_walkable_tile(tile_type: int) -> bool:
-	return tile_type != TileType.SHELF
+	return tile_type != TileType.SHELF and tile_type != TileType.LOCKED
+
+
+func is_cell_blocked(cell: Vector2i) -> bool:
+	return blocked_cells.has(cell)
+
+
+func set_blocked_cells(cells: Array[Vector2i]) -> void:
+	clear_blocked_cells()
+	for c in cells:
+		if in_bounds(c):
+			blocked_cells[c] = true
+			astar.set_point_solid(c, true)
+
+
+func clear_blocked_cells() -> void:
+	for c_var in blocked_cells.keys():
+		var c: Vector2i = c_var
+		if in_bounds(c):
+			astar.set_point_solid(c, not is_walkable_tile(tiles[_idx(c)]))
+	blocked_cells.clear()
 
 
 func is_conveyor_tile(tile_type: int) -> bool:
@@ -118,6 +142,8 @@ func set_tile_dir(cell: Vector2i, d: int) -> void:
 func is_walkable(cell: Vector2i) -> bool:
 	if not in_bounds(cell):
 		return false
+	if blocked_cells.has(cell):
+		return false
 	return is_walkable_tile(tiles[_idx(cell)])
 
 
@@ -128,7 +154,7 @@ func set_tile(cell: Vector2i, tile_type: int, dir: int = 0) -> void:
 	var prev := tiles[idx]
 	tiles[idx] = tile_type
 	tile_dirs[idx] = (dir & 3) if is_conveyor_tile(tile_type) else 0
-	astar.set_point_solid(cell, not is_walkable_tile(tile_type))
+	astar.set_point_solid(cell, (not is_walkable_tile(tile_type)) or blocked_cells.has(cell))
 	if tile_type == TileType.SHELF:
 		if not shelf_stock.has(cell):
 			shelf_stock[cell] = []
@@ -266,6 +292,45 @@ func would_block_docks(candidate_cell: Vector2i) -> bool:
 					break
 
 	astar.set_point_solid(candidate_cell, was_solid)
+	return not reachable
+
+
+func would_block_docks_batch(candidate_cells: Array[Vector2i]) -> bool:
+	var prev_states: Dictionary = {}
+	for c in candidate_cells:
+		if not in_bounds(c):
+			return true
+		if not prev_states.has(c):
+			prev_states[c] = astar.is_point_solid(c)
+		astar.set_point_solid(c, true)
+
+	var inbounds := get_tiles_of_type(TileType.INBOUND)
+	var outbounds := get_tiles_of_type(TileType.OUTBOUND)
+	var reachable := not inbounds.is_empty() and not outbounds.is_empty()
+	if reachable:
+		for ib in inbounds:
+			var ib_ok := false
+			for ob in outbounds:
+				if astar.get_id_path(ib, ob).size() > 0:
+					ib_ok = true
+					break
+			if not ib_ok:
+				reachable = false
+				break
+	if reachable:
+		for ob in outbounds:
+			var ob_ok := false
+			for ib in inbounds:
+				if astar.get_id_path(ib, ob).size() > 0:
+					ob_ok = true
+					break
+			if not ob_ok:
+				reachable = false
+				break
+
+	for c_var in prev_states.keys():
+		var c: Vector2i = c_var
+		astar.set_point_solid(c, bool(prev_states[c]))
 	return not reachable
 
 

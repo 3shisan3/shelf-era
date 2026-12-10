@@ -3,9 +3,25 @@
   "name": "大型区域分拨中心",
   "grid": {
     "width": 26,
-    "height": 16,
+    "height": 18,
     "cell_size": 52
   },
+  "expansion_zones": [
+    {
+      "id": "south_west",
+      "name": "南西分拨扩建区",
+      "cost": 220,
+      "rect": [0, 16, 13, 2],
+      "desc": "解锁南侧左翼 26 格高密仓储区"
+    },
+    {
+      "id": "south_east",
+      "name": "南东分拨扩建区",
+      "cost": 300,
+      "rect": [13, 16, 13, 2],
+      "desc": "解锁南侧右翼 26 格高密仓储区"
+    }
+  ],
   "initial_layout": {
     "inbound": [[0, 2], [0, 6], [0, 9], [0, 13]],
     "outbound": [[25, 2], [25, 6], [25, 9], [25, 13]],

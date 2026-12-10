@@ -3,9 +3,25 @@
   "name": "双通道中转仓",
   "grid": {
     "width": 22,
-    "height": 14,
+    "height": 16,
     "cell_size": 52
   },
+  "expansion_zones": [
+    {
+      "id": "south_west",
+      "name": "南西中转扩建区",
+      "cost": 180,
+      "rect": [0, 14, 11, 2],
+      "desc": "解锁南侧左翼 22 格中转仓储区"
+    },
+    {
+      "id": "south_east",
+      "name": "南东中转扩建区",
+      "cost": 250,
+      "rect": [11, 14, 11, 2],
+      "desc": "解锁南侧右翼 22 格中转仓储区"
+    }
+  ],
   "initial_layout": {
     "inbound": [[0, 2], [0, 6], [0, 11]],
     "outbound": [[21, 2], [21, 6], [21, 11]],

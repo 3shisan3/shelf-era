@@ -3,9 +3,25 @@
   "name": "小型创业仓",
   "grid": {
     "width": 20,
-    "height": 12,
+    "height": 14,
     "cell_size": 52
   },
+  "expansion_zones": [
+    {
+      "id": "south_west",
+      "name": "南西仓储扩建区",
+      "cost": 160,
+      "rect": [0, 12, 10, 2],
+      "desc": "解锁南侧左翼 20 格可建仓储面积"
+    },
+    {
+      "id": "south_east",
+      "name": "南东仓储扩建区",
+      "cost": 220,
+      "rect": [10, 12, 10, 2],
+      "desc": "解锁南侧右翼 20 格可建仓储面积"
+    }
+  ],
   "initial_layout": {
     "inbound": [[0, 3], [0, 8]],
     "outbound": [[19, 3], [19, 8]],
