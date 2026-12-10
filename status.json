@@ -4,16 +4,16 @@
   "lane": "C",
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
-  "phase": "M2",
-  "milestone": "M2 已完成 3/6 条（本班交付 M2-1 定向传送带与自动分拣口、M2-2 三类 JSON 驱动机器人、M2-3 三张差异化仓库地图）",
+  "phase": "M3",
+  "milestone": "M2 6/6 全部完成（本班交付 M2-4 设备与仓库升级、M2-5 四类差异化订单、M2-6 高峰促销与随机工况）",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
   "deploy_status": "ok",
-  "next_step": "实现 M2-4、M2-5 与 M2-6：设备与仓库升级系统、四类差异化订单及高峰促销随机事件",
+  "next_step": "实现 M3-1 科技树研发系统：4 大分支 ≥12 项科技、解锁即时生效并接入 HUD（数据放 data/tech.json）",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 5,
+  "shifts": 6,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-10T18:43:10+08:00"
+  "updated_at": "2026-12-11T03:49:00+08:00"
 }
