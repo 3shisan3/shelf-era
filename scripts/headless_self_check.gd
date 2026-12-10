@@ -12,7 +12,7 @@ func _assert(cond: bool, msg: String) -> void:
 
 
 func _initialize() -> void:
-	print("=== Shelf Era Headless Self-Check (M0 + M1 + M2-1 + M2-2 + M2-3) ===")
+	print("=== Shelf Era Headless Self-Check (M0 + M1 + M2-1..M2-6) ===")
 
 	# 1. ConfigLoader: valid externalized tables + map load with 0 warnings
 	var valid_bundle := ConfigLoader.load_bundle("res://data/config.json")
@@ -477,6 +477,114 @@ func _initialize() -> void:
 	_assert(seen_sizes.size() >= 3, "M2-3: All 3 maps have distinct grid dimensions & strategic layouts (%s)" % str(seen_sizes.keys()))
 	# Restore default map before final checks
 	sim.switch_map("starter_warehouse")
+
+	# 14. M2-4: Equipment upgrades & warehouse expansion zones
+	sim.reset()
+	sim.gold = 2000
+	var shelf_cap_before := sim.get_building_capacity("shelf")
+	var up_shelf := sim.try_buy_upgrade("shelf_capacity")
+	var shelf_cost0 := int(sim.get_upgrade_cfg("shelf_capacity")["costs"][0])
+	_assert(bool(up_shelf["ok"]) and sim.gold == 2000 - shelf_cost0, "M2-4: Buying shelf_capacity deducts JSON cost %dG (gold=%d)" % [shelf_cost0, sim.gold])
+	_assert(sim.get_building_capacity("shelf") == shelf_cap_before + 2 and int(sim.ledger.get("upgrade_expense", 0)) == shelf_cost0, "M2-4: Shelf expansion raises shelf capacity by +2 & records upgrade_expense (%d -> %d)" % [shelf_cap_before, sim.get_building_capacity("shelf")])
+
+	var pick_dur_before := sim.get_pick_pack_duration()
+	sim.try_buy_upgrade("pick_speed")
+	_assert(sim.get_pick_pack_speed_mult() == 1.25 and sim.get_pick_pack_duration() < pick_dur_before, "M2-4: Pick speed upgrade lifts packing rate 1.25x (%.2fs -> %.2fs)" % [pick_dur_before, sim.get_pick_pack_duration()])
+	sim.try_buy_upgrade("agv_speed")
+	_assert(is_equal_approx(sim.get_agv_speed_mult(), 1.15), "M2-4: AGV speed upgrade applies +15%% fleet-wide (%.2fx)" % sim.get_agv_speed_mult())
+	var bat_before := float(sim.agvs[0]["battery_max"])
+	sim.try_buy_upgrade("agv_battery")
+	_assert(is_equal_approx(sim.get_agv_battery_mult(), 1.25) and float(sim.agvs[0]["battery_max"]) > bat_before and is_equal_approx(sim.get_charger_rate_mult(), 1.20), "M2-4: Battery upgrade raises capacity (%.0f -> %.0f) & charger rate 1.20x" % [bat_before, float(sim.agvs[0]["battery_max"])])
+	sim.gold = 5000
+	for _i in range(9):
+		sim.try_buy_upgrade("shelf_capacity")
+	var maxed := sim.can_buy_upgrade("shelf_capacity")
+	_assert(not bool(maxed["ok"]) and sim.get_upgrade_level("shelf_capacity") == 3, "M2-4: Upgrade caps at max_level=3 and rejects further purchase (%s)" % str(maxed["reason"]))
+
+	sim.reset()
+	sim.gold = 1000
+	var zone: Dictionary = sim.expansion_zones[0]
+	var zone_rect: Rect2i = zone["rect"]
+	var locked_before := sim.grid.get_tile(zone_rect.position)
+	var exp_res := sim.try_unlock_expansion(str(zone["id"]))
+	_assert(bool(exp_res["ok"]) and int(exp_res["cells"]) == zone_rect.size.x * zone_rect.size.y and sim.gold == 1000 - int(zone["cost"]), "M2-4: Unlocking expansion zone %s opens %d LOCKED cells for %dG" % [str(zone["id"]), int(exp_res["cells"]), int(zone["cost"])])
+	_assert(locked_before == WarehouseGrid.TileType.LOCKED and sim.grid.get_tile(zone_rect.position) == WarehouseGrid.TileType.FLOOR, "M2-4: Expansion zone tiles switch from LOCKED to buildable FLOOR")
+	_assert(not bool(sim.can_unlock_expansion(str(zone["id"]))["ok"]), "M2-4: Already-unlocked expansion zone cannot be purchased twice")
+
+	# 15. M2-5: Four differentiated order types (deadline / reward / penalty / batch quantity)
+	sim.reset()
+	var otypes := sim.get_order_type_order()
+	_assert(otypes.size() >= 4 and otypes.has("normal") and otypes.has("express") and otypes.has("bulk") and otypes.has("fragile"), "M2-5: >= 4 order types loaded from data/orders.json (%s)" % str(otypes))
+	var base_pen := int(sim.config.get("economy", {}).get("timeout_penalty", 25))
+	for tid in ["normal", "express", "bulk", "fragile"]:
+		var tcfg := sim.get_order_type_cfg(tid)
+		var o := sim._spawn_order(tid)
+		var exp_pen := maxi(5, int(round(float(base_pen) * float(tcfg.get("penalty_mult", 1.0)))))
+		var dl_ok := float(o["deadline"]) >= 10.0 and absf(float(o["deadline"]) - float(sim.config["orders"]["base_deadline"]) * float(tcfg.get("deadline_mult", 1.0))) <= float(sim.config["orders"]["deadline_variance"]) * float(tcfg.get("deadline_mult", 1.0)) + 0.01
+		_assert(str(o["order_type"]) == tid and int(o["qty_required"]) == int(tcfg.get("quantity", 1)) and int(o["penalty"]) == exp_pen and dl_ok, "M2-5: '%s' order applies qty=%d, deadline=%.1fs & penalty=%dG" % [tid, int(o["qty_required"]), float(o["deadline"]), int(o["penalty"])])
+
+	# Early-delivery bonus is paid when the parcel arrives well ahead of deadline
+	sim.orders.clear()
+	var test_ob_cell: Vector2i = sim.grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)[0]
+	sim.orders.append({"id": 7701, "sku": "elec", "order_type": "express", "type_label": "加急", "reward": 100, "penalty": 38, "deadline": 40.0, "time_left": 39.0, "qty_required": 1, "qty_pending": 1, "qty_delivered": 0, "early_bonus_ratio": 0.25, "early_threshold_ratio": 0.35, "from_shelf": false, "state": "pending"})
+	sim.early_bonuses_earned_total = 0
+	var early_res := sim._deliver_order_unit(7701, test_ob_cell, false)
+	_assert(bool(early_res["completed"]) and int(early_res["early_bonus"]) == 25 and sim.early_bonuses_earned_total == 25, "M2-5: Express early delivery grants +25%% speed bonus (+%dG)" % int(early_res["early_bonus"]))
+
+	# Timeout applies the type-specific penalty & records per-type timeout
+	sim.reset()
+	var pen_gold := sim.gold
+	sim.orders.clear()
+	sim.orders.append({"id": 7702, "sku": "med", "order_type": "fragile", "type_label": "温控", "reward": 90, "penalty": 50, "deadline": 5.0, "time_left": 0.01, "qty_required": 1, "qty_pending": 1, "qty_delivered": 0, "early_bonus_ratio": 0.2, "early_threshold_ratio": 0.3, "from_shelf": false, "state": "pending"})
+	sim.timeouts_by_type.clear()
+	sim._update_orders(0.05)
+	_assert(sim.timeouts == 1 and sim.gold == pen_gold - 50 and int(sim.timeouts_by_type.get("fragile", 0)) == 1, "M2-5: Fragile order timeout deducts 2x penalty (-50G) & logs per-type timeout")
+
+	# 16. M2-6: Peak promotion / maintenance / rush events trigger & settle with bonus
+	sim.reset()
+	var ev_gold0 := sim.gold
+	var trig := sim.trigger_event("promo_surge", true)
+	var st_active := sim.get_event_status()
+	_assert(trig and str(st_active["state"]) == "active" and sim.events_triggered_total == 1 and str(st_active["event_id"]) == "promo_surge", "M2-6: Promo surge event activates immediately with telemetry (triggered=%d)" % sim.events_triggered_total)
+	sim.event_orders_completed = int(st_active["target_orders"])
+	sim.event_timer = 0.01
+	sim._update_events(0.05)
+	_assert(str(sim.event_state) == "idle" and sim.events_succeeded_total == 1 and sim.gold == ev_gold0 + 160 and int(sim.ledger.get("event_income", 0)) == 160, "M2-6: Promo surge settles target orders and pays +160G event bonus")
+
+	sim.reset()
+	var trig2 := sim.trigger_event("maintenance_zone", true)
+	var maint_n := sim.maintenance_cells.size()
+	var maint_cells_copy: Array[Vector2i] = sim.maintenance_cells.duplicate()
+	var blocked_ok := true
+	for mc in maint_cells_copy:
+		if not sim.grid.is_cell_blocked(mc):
+			blocked_ok = false
+	_assert(trig2 and maint_n == 4 and blocked_ok, "M2-6: Maintenance event blocks a %d-cell temporary no-go zone" % maint_n)
+	sim.event_orders_completed = 2
+	sim.event_timeouts_occurred = 0
+	sim.event_timer = 0.01
+	sim._update_events(0.05)
+	var zone_cleared := true
+	for mc in maint_cells_copy:
+		if sim.grid.is_cell_blocked(mc):
+			zone_cleared = false
+	_assert(str(sim.event_state) == "idle" and sim.maintenance_cells.is_empty() and zone_cleared, "M2-6: Maintenance settles 0-timeout target and clears the blocked zone")
+
+	# Preview phase announces an event before it goes live
+	sim.reset()
+	sim.trigger_event("rush_sprint", false)
+	var st_prev := sim.get_event_status()
+	_assert(str(st_prev["state"]) == "preview" and float(st_prev["timer"]) > 0.0, "M2-6: Rush sprint enters preview phase with countdown banner")
+	sim._update_events(7.01)
+	_assert(str(sim.event_state) == "active" and str(sim.current_event_id) == "rush_sprint", "M2-6: Preview expires and rush sprint goes live")
+	# Active event boosts delivery reward (+25%)
+	sim.orders.clear()
+	var ob2: Vector2i = sim.grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)[0]
+	sim.orders.append({"id": 7703, "sku": "pack", "order_type": "express", "type_label": "加急", "reward": 100, "penalty": 38, "deadline": 40.0, "time_left": 1.0, "qty_required": 1, "qty_pending": 1, "qty_delivered": 0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "from_shelf": false, "state": "pending"})
+	var pre_ev_gold := sim.gold
+	sim.event_orders_completed = 0
+	sim._deliver_order_unit(7703, ob2, false)
+	_assert(sim.event_orders_completed == 1 and sim.gold - pre_ev_gold == 135, "M2-6: Active rush event adds +25%% delivery bonus and counts progress (gold +%d)" % (sim.gold - pre_ev_gold))
 
 	# 14. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time

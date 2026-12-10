@@ -46,11 +46,18 @@ def main() -> int:
         default=3000,
         help="Milliseconds to let the warehouse run at 2x speed before final screenshot",
     )
+    parser.add_argument(
+        "--event-screenshot",
+        default="",
+        help="Optional PNG captured after an in-game peak event banner appears",
+    )
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(os.path.abspath(args.screenshot)), exist_ok=True)
     if args.pause_screenshot:
         os.makedirs(os.path.dirname(os.path.abspath(args.pause_screenshot)), exist_ok=True)
+    if args.event_screenshot:
+        os.makedirs(os.path.dirname(os.path.abspath(args.event_screenshot)), exist_ok=True)
 
     port = find_free_port()
     srv = subprocess.Popen(
@@ -174,6 +181,10 @@ def main() -> int:
                 page.keyboard.press("Space")
                 page.wait_for_timeout(args.run_ms)
 
+                # 3b. M2-4: Open the equipment/warehouse upgrade panel (U)
+                page.keyboard.press("KeyU")
+                page.wait_for_timeout(400)
+
                 # 4. Hover an open cell to show live build ghost + cost tooltip in final screenshot
                 hover_x = box["x"] + box["width"] * 0.36
                 hover_y = box["y"] + box["height"] * 0.44
@@ -181,6 +192,15 @@ def main() -> int:
                 page.wait_for_timeout(350)
 
                 page.screenshot(path=args.screenshot)
+
+                # 5. M2-6: Close the upgrade panel, keep running and capture the peak event banner
+                if args.event_screenshot:
+                    page.keyboard.press("KeyU")
+                    page.wait_for_timeout(200)
+                    page.keyboard.press("KeyF")  # ensure 2x
+                    page.wait_for_timeout(9000)
+                    page.screenshot(path=args.event_screenshot)
+                    print(f"Event screenshot: {args.event_screenshot} ({os.path.getsize(args.event_screenshot)} bytes)")
             finally:
                 browser.close()
 
