@@ -41,6 +41,7 @@ var _btn_speed_1x: Button
 var _btn_speed_2x: Button
 var _btn_pause: Button
 var _btn_mute: Button
+var _btn_map: Button
 var _btn_rotate: Button
 var _agv_buy_buttons: Dictionary = {} # type_id -> Button
 var _btn_stats: Button
@@ -262,9 +263,17 @@ func _make_icon_rect(tex: Texture2D, sz: int = 20, tint: Color = Color.WHITE) ->
 
 func _center_camera() -> void:
 	var ws := sim.grid.get_world_size()
-	# Shift camera right so the full 20x12 warehouse + outer walls sit cleanly left of the Order Panel
-	camera.position = Vector2(ws.x * 0.5 + 138.0, ws.y * 0.5 + 2.0)
-	camera.zoom = Vector2(0.86, 0.86)
+	var cs := sim.grid.cell_size
+	var vp := get_viewport_rect().size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		vp = Vector2(1280.0, 720.0)
+	var avail_w := maxf(400.0, vp.x - 266.0)
+	var avail_h := maxf(300.0, vp.y - TOP_BAR_H - BOTTOM_BAR_H - 18.0)
+	var fit_zoom := minf(avail_w / (ws.x + cs * 2.4), avail_h / (ws.y + cs * 2.4))
+	var z := clampf(fit_zoom, MIN_ZOOM, 0.96)
+	camera.zoom = Vector2(z, z)
+	# Shift camera right so the full warehouse + outer walls sit cleanly left of the Order Panel
+	camera.position = Vector2(ws.x * 0.5 + (122.0 / z), ws.y * 0.5 + 2.0)
 
 
 func _process(delta: float) -> void:
@@ -420,6 +429,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_toggle_stats_panel()
 			KEY_H:
 				_on_toggle_heatmap()
+			KEY_G:
+				_on_cycle_map()
 			KEY_M:
 				_on_toggle_mute()
 			KEY_Q, KEY_E:
@@ -527,6 +538,35 @@ func _on_toggle_heatmap() -> void:
 		_apply_button_theme(_btn_heatmap, "yellow" if on else "grey", Color(0.12, 0.10, 0.04) if on else Color(0.10, 0.14, 0.20), true, true)
 	_show_toast("通道热力视图：已开启" if warehouse_view.show_heatmap else "通道热力视图：已关闭")
 	warehouse_view.sync_visuals()
+
+
+func _on_cycle_map() -> void:
+	var res := sim.cycle_next_map()
+	if bool(res.get("ok", false)):
+		sfx.play("toggle")
+		_center_camera()
+		_refresh_map_button()
+		_refresh_speed_buttons()
+		warehouse_view.sync_visuals()
+		_refresh_hud(true)
+		_show_toast("已切换地图：%s（%d×%d · %d进%d出）" % [
+			str(res["name"]),
+			int(res["width"]),
+			int(res["height"]),
+			int(res["inbounds"]),
+			int(res["outbounds"]),
+		])
+
+
+func _refresh_map_button() -> void:
+	if _btn_map == null:
+		return
+	_btn_map.text = "[G]%s" % sim.get_current_map_name()
+	var lines: Array[String] = ["点击或按 G 切换仓库地图："]
+	for m in sim.get_available_maps():
+		var mark := "▶ " if str(m.get("id", "")) == sim.get_current_map_id() else "  "
+		lines.append("%s%s：%s" % [mark, str(m.get("name", "")), str(m.get("desc", ""))])
+	_btn_map.tooltip_text = "\n".join(lines)
 
 
 func _on_restart() -> void:
@@ -666,6 +706,14 @@ func _build_hud() -> void:
 	title.add_theme_font_size_override("font_size", 18)
 	title.add_theme_color_override("font_color", Color(0.38, 0.86, 0.99))
 	top_row.add_child(title)
+
+	_btn_map = Button.new()
+	_btn_map.name = "BtnMapSwitch"
+	_btn_map.text = "[G]%s" % sim.get_current_map_name()
+	_apply_button_theme(_btn_map, "blue", Color(0.97, 0.99, 1.0), true, true)
+	_btn_map.pressed.connect(_on_cycle_map)
+	top_row.add_child(_btn_map)
+	_refresh_map_button()
 
 	# Metric pills (Gold, Delivered, Reputation/Timeouts, AGVs)
 	var gold_group := HBoxContainer.new()

@@ -134,11 +134,13 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		warnings.append("Map layout missing; using default map.")
 
 	var validated_map := _validate_map(map_raw, defaults, warnings)
+	var maps_list := _validate_maps_registry(root_cfg.get("maps", []), defaults["maps"], warnings)
 
 	var merged := {
 		"version": str(root_cfg.get("version", "0.5.0")),
 		"map_id": str(validated_map["id"]),
 		"map_name": str(validated_map["name"]),
+		"maps": maps_list,
 		"grid": validated_map["grid"],
 		"economy": econ,
 		"scheduler": scheduler,
@@ -420,6 +422,22 @@ static func _validate_sorter_list(raw_list: Variant, w: int, h: int, warnings: A
 	return out
 
 
+static func _validate_maps_registry(raw_maps: Variant, def_maps: Array, _warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_maps) == TYPE_ARRAY:
+		for item in raw_maps:
+			if typeof(item) == TYPE_DICTIONARY and str(item.get("id", "")) != "" and str(item.get("path", "")) != "":
+				out.append({
+					"id": str(item["id"]),
+					"name": str(item.get("name", str(item["id"]))),
+					"path": str(item["path"]),
+					"desc": str(item.get("desc", "")),
+				})
+	if out.is_empty():
+		return def_maps.duplicate(true)
+	return out
+
+
 static func _validate_starter_agv_list(raw_list: Variant, w: int, h: int, warnings: Array[String]) -> Array:
 	var out: Array = []
 	if typeof(raw_list) != TYPE_ARRAY:
@@ -438,7 +456,12 @@ static func _validate_starter_agv_list(raw_list: Variant, w: int, h: int, warnin
 
 static func build_default_config() -> Dictionary:
 	return {
-		"version": "0.2.0",
+		"version": "0.5.0",
+		"maps": [
+			{"id": "starter_warehouse", "name": "小型创业仓", "path": "res://data/maps/starter_warehouse.json", "desc": "20×12 紧凑布局 · 双进双出"},
+			{"id": "dual_lane_hub", "name": "双通道中转仓", "path": "res://data/maps/dual_lane_hub.json", "desc": "22×14 双主干通道 · 三进三出"},
+			{"id": "regional_center", "name": "大型区域分拨中心", "path": "res://data/maps/regional_center.json", "desc": "26×16 四区大仓 · 四进四出"},
+		],
 		"grid": {"width": 20, "height": 12, "cell_size": 52},
 		"economy": {
 			"starting_gold": 320,

@@ -12,7 +12,7 @@ func _assert(cond: bool, msg: String) -> void:
 
 
 func _initialize() -> void:
-	print("=== Shelf Era Headless Self-Check (M0 + M1 + M2-1 + M2-2) ===")
+	print("=== Shelf Era Headless Self-Check (M0 + M1 + M2-1 + M2-2 + M2-3) ===")
 
 	# 1. ConfigLoader: valid externalized tables + map load with 0 warnings
 	var valid_bundle := ConfigLoader.load_bundle("res://data/config.json")
@@ -453,7 +453,32 @@ func _initialize() -> void:
 			break
 	_assert(sim.heavy_batch_trips_total >= 1 and sim.restocked_total >= 2, "M2-2: Heavy pallet carrier executes multi-slot batch restock in one trip (batch_trips=%d, restocked=%d, type=%s)" % [sim.heavy_batch_trips_total, sim.restocked_total, str(heavy_agv["type"])])
 
-	# 13. Pause freezes simulation elapsed time
+	# 13. M2-3: Multiple Playable Warehouse Maps (>= 3 distinct maps with full dock reachability)
+	sim.reset()
+	var maps_list := sim.get_available_maps()
+	_assert(maps_list.size() >= 3, "M2-3: >= 3 playable maps registered in data/config.json (%d)" % maps_list.size())
+	var seen_sizes: Dictionary = {}
+	for m in maps_list:
+		var mid := str(m.get("id", ""))
+		var sw := sim.switch_map(mid)
+		_assert(bool(sw["ok"]) and sim.config_warnings.is_empty(), "M2-3: Map '%s' (%s) loads with 0 warnings (%dx%d)" % [mid, str(sw.get("name", "")), int(sw.get("width", 0)), int(sw.get("height", 0))])
+		seen_sizes["%dx%d" % [sim.grid.width, sim.grid.height]] = true
+		var all_reachable := true
+		for ib in sim.inbound_docks.keys():
+			for ob in sim.outbound_docks.keys():
+				if sim.grid.find_path(ib, ob).is_empty():
+					all_reachable = false
+		_assert(all_reachable and sim.inbound_docks.size() >= 2 and sim.outbound_docks.size() >= 2, "M2-3: Map '%s' passes 100%% inbound->outbound A* reachability (in=%d, out=%d)" % [mid, sim.inbound_docks.size(), sim.outbound_docks.size()])
+		# Run 60 simulated ticks on each map to confirm simulation runs cleanly
+		sim.set_speed(2.0)
+		for _t in range(60):
+			sim.step(0.05)
+		_assert(not sim.game_over and sim.scheduler_dispatches >= 1, "M2-3: Map '%s' runs cleanly and dispatches tasks (dispatches=%d)" % [mid, sim.scheduler_dispatches])
+	_assert(seen_sizes.size() >= 3, "M2-3: All 3 maps have distinct grid dimensions & strategic layouts (%s)" % str(seen_sizes.keys()))
+	# Restore default map before final checks
+	sim.switch_map("starter_warehouse")
+
+	# 14. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time
 	sim.paused = true
 	sim.step(1.0)

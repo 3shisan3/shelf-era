@@ -364,6 +364,62 @@ func _spawn_agv_at(cell: Vector2i, type_id: String = "") -> Dictionary:
 	return agv
 
 
+func get_available_maps() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var raw: Variant = config.get("maps", [])
+	if typeof(raw) == TYPE_ARRAY:
+		for m in raw:
+			if typeof(m) == TYPE_DICTIONARY:
+				out.append(m)
+	return out
+
+
+func get_current_map_id() -> String:
+	return str(config.get("map_id", "starter_warehouse"))
+
+
+func get_current_map_name() -> String:
+	return str(config.get("map_name", "小型创业仓"))
+
+
+func switch_map(map_id: String) -> Dictionary:
+	var maps := get_available_maps()
+	var target_path := ""
+	var target_name := ""
+	for m in maps:
+		if str(m.get("id", "")) == map_id:
+			target_path = str(m.get("path", ""))
+			target_name = str(m.get("name", map_id))
+			break
+	if target_path == "":
+		return {"ok": false, "reason": "未找到地图：%s" % map_id}
+	load_config(CONFIG_PATH, target_path)
+	reset()
+	return {
+		"ok": true,
+		"id": get_current_map_id(),
+		"name": get_current_map_name() if get_current_map_name() != "" else target_name,
+		"width": grid.width,
+		"height": grid.height,
+		"inbounds": inbound_docks.size(),
+		"outbounds": outbound_docks.size(),
+	}
+
+
+func cycle_next_map() -> Dictionary:
+	var maps := get_available_maps()
+	if maps.is_empty():
+		return {"ok": false, "reason": "无可用地图"}
+	var cur_id := get_current_map_id()
+	var cur_idx := 0
+	for i in range(maps.size()):
+		if str(maps[i].get("id", "")) == cur_id:
+			cur_idx = i
+			break
+	var next_m: Dictionary = maps[(cur_idx + 1) % maps.size()]
+	return switch_map(str(next_m.get("id", "starter_warehouse")))
+
+
 func get_building_cfg(building_key: String) -> Dictionary:
 	var buildings: Dictionary = config.get("buildings", {})
 	return buildings.get(building_key, {})

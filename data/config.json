@@ -6,6 +6,26 @@
     "orders": "res://data/orders.json",
     "default_map": "res://data/maps/starter_warehouse.json"
   },
+  "maps": [
+    {
+      "id": "starter_warehouse",
+      "name": "小型创业仓",
+      "path": "res://data/maps/starter_warehouse.json",
+      "desc": "20×12 紧凑布局 · 双进双出 · 适合快速上手传送带与多车型协同"
+    },
+    {
+      "id": "dual_lane_hub",
+      "name": "双通道中转仓",
+      "path": "res://data/maps/dual_lane_hub.json",
+      "desc": "22×14 双主干通道 · 三进三出双分拣线 · 考验分流均衡与多机避让"
+    },
+    {
+      "id": "regional_center",
+      "name": "大型区域分拨中心",
+      "path": "res://data/maps/regional_center.json",
+      "desc": "26×16 四区大仓 · 四进四出三干线 · 适合高速车+重载车+自动干线规模运营"
+    }
+  ],
   "economy": {
     "starting_gold": 320,
     "max_timeouts": 5,

@@ -116,6 +116,16 @@ def main() -> int:
                     print("[FAIL] Canvas bounding box not found")
                     return 1
 
+                # 0. M2-3: Test switching maps via KeyG (Dual Lane Hub -> Regional Center -> Dual Lane Hub)
+                page.keyboard.press("KeyG")
+                page.wait_for_timeout(300)
+                page.keyboard.press("KeyG")
+                page.wait_for_timeout(300)
+                page.keyboard.press("KeyG")
+                page.wait_for_timeout(250)
+                page.keyboard.press("KeyG")
+                page.wait_for_timeout(350)
+
                 # 1. Hover over an open warehouse tile (x~42%, y~45%) and click to build a Shelf
                 build_x = box["x"] + box["width"] * 0.42
                 build_y = box["y"] + box["height"] * 0.45
