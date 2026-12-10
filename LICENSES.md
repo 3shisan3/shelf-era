@@ -47,6 +47,13 @@
 | `assets/sprites/charger_coil.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_16.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/agv_carrier.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_42.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/agv_icon.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_18.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_standard.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_18.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_fast.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_05.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_heavy.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_33.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/conveyor_track.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_07.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/sorter_hub.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_04.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/pad_conveyor.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_15.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
+| `assets/sprites/pad_sorter.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_04.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
 
 ### UI 贴图与图标（`assets/ui/`）
 
@@ -64,6 +71,7 @@
 | `assets/ui/bar_red.png` | `kenney-ui-pack` / `PNG/Red/Double/slide_horizontal_color.png` | Kenney | https://kenney.nl/assets/ui-pack | CC0 |
 | `assets/ui/bar_yellow.png` | `kenney-ui-pack` / `PNG/Yellow/Double/slide_horizontal_color.png` | Kenney | https://kenney.nl/assets/ui-pack | CC0 |
 | `assets/ui/arrow_blue_e.png` | `kenney-ui-pack` / `PNG/Blue/Default/arrow_basic_e_small.png` | Kenney | https://kenney.nl/assets/ui-pack | CC0 |
+| `assets/ui/arrow_green_e.png` | `kenney-ui-pack` / `PNG/Green/Default/arrow_basic_e_small.png` | Kenney | https://kenney.nl/assets/ui-pack | CC0 |
 | `assets/ui/arrow_yellow_e.png` | `kenney-ui-pack` / `PNG/Yellow/Default/arrow_basic_e_small.png` | Kenney | https://kenney.nl/assets/ui-pack | CC0 |
 | `assets/ui/ico_pause.png` | `kenney-game-icons` / `PNG/White/1x/pause.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_play.png` | `kenney-game-icons` / `PNG/White/1x/forward.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
@@ -80,6 +88,7 @@
 | `assets/ui/ico_info.png` | `kenney-game-icons` / `PNG/White/1x/information.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_power.png` | `kenney-game-icons` / `PNG/White/1x/power.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_stats.png` | `kenney-game-icons` / `PNG/White/1x/barsVertical.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_sorter.png` | `kenney-game-icons` / `PNG/White/1x/share2.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 
 ### 音效（`assets/audio/`）
 
@@ -101,12 +110,12 @@
 
 | 文件 | 来源 Pack 与说明 | 作者 | 来源 URL | 许可证 |
 |---|---|---|---|---|
-| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 390 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
+| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 436 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
 | `assets/fonts/OFL.txt` | SIL Open Font License 1.1 全文声明 | SIL International / Google Fonts | https://github.com/google/fonts/raw/main/ofl/notosanssc/OFL.txt | OFL |
 
 ## 发布前检查
 
-- [x] 每项代码与 62 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
+- [x] 每项代码与 71 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
 - [x] 全部第三方素材均为白名单 CC0 1.0 / SIL OFL 1.1 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
 - [x] `LICENSE`（MIT）与 `assets/fonts/OFL.txt`（SIL OFL 1.1）随仓库提交
 - [x] 无外部 CDN 与运行时外链

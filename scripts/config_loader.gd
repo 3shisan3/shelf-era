@@ -69,13 +69,16 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		warnings.append("Buildings section missing; using defaults.")
 	var buildings := _validate_buildings(bld_raw, defaults["buildings"], warnings)
 
-	# 3. AGV config (external file or inline)
+	# 3. AGV config & multi-type registry (M2-2: external file or inline)
+	var agv_file_data: Dictionary = {}
 	var agv_raw: Dictionary = {}
 	if files_cfg.has("agvs"):
 		var a_path := str(files_cfg["agvs"])
 		var a_res := _read_json_dict(a_path)
-		if bool(a_res["ok"]) and typeof(a_res["data"].get("agv")) == TYPE_DICTIONARY:
-			agv_raw = a_res["data"]["agv"]
+		if bool(a_res["ok"]):
+			agv_file_data = a_res["data"]
+			if typeof(agv_file_data.get("agv")) == TYPE_DICTIONARY:
+				agv_raw = agv_file_data["agv"]
 		else:
 			used_fallback = true
 			warnings.append("AGVs fallback (%s): %s" % [a_path, str(a_res["error"])])
@@ -85,6 +88,12 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		used_fallback = true
 		warnings.append("AGV section missing; using defaults.")
 	var agv := _validate_agv(agv_raw, defaults["agv"], warnings)
+	var agv_max_count := _valid_int(agv_file_data, "max_count", int(agv.get("max_count", 24)), 1, 256, warnings)
+	agv["max_count"] = agv_max_count
+	var agv_types_res := _validate_agv_types(agv_file_data, defaults["agv_types"], agv, warnings)
+	var agv_types: Dictionary = agv_types_res["types"]
+	var agv_type_order: Array = agv_types_res["order"]
+	var agv_default_type: String = str(agv_types_res["default_type"])
 
 	# 4. Orders config (external file or inline)
 	var ord_raw: Dictionary = {}
@@ -127,7 +136,7 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 	var validated_map := _validate_map(map_raw, defaults, warnings)
 
 	var merged := {
-		"version": str(root_cfg.get("version", "0.4.0")),
+		"version": str(root_cfg.get("version", "0.5.0")),
 		"map_id": str(validated_map["id"]),
 		"map_name": str(validated_map["name"]),
 		"grid": validated_map["grid"],
@@ -135,6 +144,10 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"scheduler": scheduler,
 		"buildings": buildings,
 		"agv": agv,
+		"agv_types": agv_types,
+		"agv_type_order": agv_type_order,
+		"agv_default_type": agv_default_type,
+		"agv_max_count": agv_max_count,
 		"orders": orders,
 		"initial_layout": validated_map["initial_layout"],
 	}
@@ -210,19 +223,23 @@ static func _validate_buildings(raw: Dictionary, defs: Dictionary, warnings: Arr
 			item["service_duration"] = _valid_float(src_b, "service_duration", float(def_b.get("service_duration", 0.6)), 0.1, 30.0, warnings)
 		if def_b.has("charge_rate_per_sec") or src_b.has("charge_rate_per_sec"):
 			item["charge_rate_per_sec"] = _valid_float(src_b, "charge_rate_per_sec", float(def_b.get("charge_rate_per_sec", 22.0)), 1.0, 200.0, warnings)
+		if def_b.has("belt_speed_cells_per_sec") or src_b.has("belt_speed_cells_per_sec"):
+			item["belt_speed_cells_per_sec"] = _valid_float(src_b, "belt_speed_cells_per_sec", float(def_b.get("belt_speed_cells_per_sec", 1.85)), 0.3, 12.0, warnings)
 		out[bkey] = item
 	return out
 
 
 static func _validate_agv(raw: Dictionary, def_a: Dictionary, warnings: Array[String]) -> Dictionary:
 	return {
-		"id": str(raw.get("id", "standard")),
-		"name": str(raw.get("name", "标准搬运 AGV")),
+		"id": str(raw.get("id", def_a.get("id", "standard"))),
+		"name": str(raw.get("name", def_a.get("name", "标准搬运 AGV"))),
+		"short_name": str(raw.get("short_name", def_a.get("short_name", "标准车"))),
 		"cost": _valid_int(raw, "cost", int(def_a["cost"]), 1, 100000, warnings),
 		"speed_cells_per_sec": _valid_float(raw, "speed_cells_per_sec", float(def_a["speed_cells_per_sec"]), 0.5, 30.0, warnings),
+		"carry_capacity": _valid_int(raw, "carry_capacity", int(def_a.get("carry_capacity", 1)), 1, 8, warnings),
 		"pickup_duration": _valid_float(raw, "pickup_duration", float(def_a["pickup_duration"]), 0.05, 10.0, warnings),
 		"dropoff_duration": _valid_float(raw, "dropoff_duration", float(def_a["dropoff_duration"]), 0.05, 10.0, warnings),
-		"max_count": _valid_int(raw, "max_count", int(def_a["max_count"]), 1, 256, warnings),
+		"max_count": _valid_int(raw, "max_count", int(def_a.get("max_count", 24)), 1, 256, warnings),
 		"battery_max": _valid_float(raw, "battery_max", float(def_a["battery_max"]), 20.0, 1000.0, warnings),
 		"drain_move_per_sec": _valid_float(raw, "drain_move_per_sec", float(def_a["drain_move_per_sec"]), 0.0, 50.0, warnings),
 		"drain_carry_per_sec": _valid_float(raw, "drain_carry_per_sec", float(def_a["drain_carry_per_sec"]), 0.0, 50.0, warnings),
@@ -230,7 +247,57 @@ static func _validate_agv(raw: Dictionary, def_a: Dictionary, warnings: Array[St
 		"low_battery_threshold": _valid_float(raw, "low_battery_threshold", float(def_a["low_battery_threshold"]), 5.0, 80.0, warnings),
 		"resume_battery_threshold": _valid_float(raw, "resume_battery_threshold", float(def_a["resume_battery_threshold"]), 50.0, 100.0, warnings),
 		"depleted_speed_multiplier": _valid_float(raw, "depleted_speed_multiplier", float(def_a["depleted_speed_multiplier"]), 0.1, 1.0, warnings),
+		"upkeep_cost": _valid_int(raw, "upkeep_cost", int(def_a.get("upkeep_cost", 6)), 0, 1000, warnings),
+		"sprite_key": str(raw.get("sprite_key", def_a.get("sprite_key", "standard"))),
+		"scale": _valid_float(raw, "scale", float(def_a.get("scale", 0.88)), 0.4, 1.5, warnings),
+		"badge_color": str(raw.get("badge_color", def_a.get("badge_color", "#f97316"))),
+		"desc": str(raw.get("desc", def_a.get("desc", ""))),
 	}
+
+
+static func _validate_agv_types(file_data: Dictionary, def_types: Dictionary, fallback_std: Dictionary, warnings: Array[String]) -> Dictionary:
+	var raw_types: Dictionary = file_data.get("types", {}) if typeof(file_data.get("types")) == TYPE_DICTIONARY else {}
+	var out_types: Dictionary = {}
+	var order: Array = []
+
+	if raw_types.is_empty():
+		for tk in ["standard", "fast", "heavy"]:
+			if def_types.has(tk):
+				out_types[tk] = def_types[tk].duplicate(true)
+				order.append(tk)
+	else:
+		# Respect explicit type_order if provided
+		var raw_order: Variant = file_data.get("type_order", [])
+		var keys_to_load: Array[String] = []
+		if typeof(raw_order) == TYPE_ARRAY:
+			for k in raw_order:
+				var ks := str(k)
+				if raw_types.has(ks) and not keys_to_load.has(ks):
+					keys_to_load.append(ks)
+		for k in raw_types.keys():
+			var ks := str(k)
+			if not keys_to_load.has(ks):
+				keys_to_load.append(ks)
+		for tk in keys_to_load:
+			var src_t: Variant = raw_types[tk]
+			if typeof(src_t) != TYPE_DICTIONARY:
+				warnings.append("AGV type '%s' invalid; skipped." % tk)
+				continue
+			var def_t: Dictionary = def_types.get(tk, fallback_std)
+			var merged_t := _validate_agv(src_t, def_t, warnings)
+			merged_t["id"] = tk
+			out_types[tk] = merged_t
+			order.append(tk)
+
+	if out_types.is_empty():
+		out_types["standard"] = fallback_std.duplicate(true)
+		order = ["standard"]
+
+	var def_key := str(file_data.get("default_type", order[0]))
+	if not out_types.has(def_key):
+		def_key = str(order[0])
+
+	return {"types": out_types, "order": order, "default_type": def_key}
 
 
 static func _validate_orders(raw: Dictionary, def_o: Dictionary, warnings: Array[String]) -> Dictionary:
@@ -296,10 +363,12 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 	var shelves := _validate_point_list(l_raw.get("shelves", l_def["shelves"]), w, h, "shelves", warnings)
 	var picks := _validate_point_list(l_raw.get("pick_stations", l_def["pick_stations"]), w, h, "pick_stations", warnings)
 	var chargers := _validate_point_list(l_raw.get("chargers", l_def["chargers"]), w, h, "chargers", warnings)
-	var agvs := _validate_point_list(l_raw.get("starter_agvs", []), w, h, "starter_agvs", warnings)
+	var conveyors := _validate_conveyor_list(l_raw.get("conveyors", l_def.get("conveyors", [])), w, h, warnings)
+	var sorters := _validate_sorter_list(l_raw.get("sorters", l_def.get("sorters", [])), w, h, warnings)
+	var agvs := _validate_starter_agv_list(l_raw.get("starter_agvs", []), w, h, warnings)
 	if agvs.is_empty():
 		warnings.append("Map missing valid starter_agvs; spawning 1 near inbound.")
-		agvs = [[clampi(1, 0, w - 1), int(inbounds[0][1])]]
+		agvs = [[clampi(1, 0, w - 1), int(inbounds[0][1]), "standard"]]
 
 	return {
 		"id": str(raw.get("id", "starter_warehouse")),
@@ -311,9 +380,60 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 			"shelves": shelves,
 			"pick_stations": picks,
 			"chargers": chargers,
+			"conveyors": conveyors,
+			"sorters": sorters,
 			"starter_agvs": agvs,
 		},
 	}
+
+
+static func _validate_conveyor_list(raw_list: Variant, w: int, h: int, warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_list) != TYPE_ARRAY:
+		return out
+	for pt in raw_list:
+		if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
+			var x := int(pt[0])
+			var y := int(pt[1])
+			var d := (int(pt[2]) if pt.size() >= 3 else 0) & 3
+			if x >= 0 and x < w and y >= 0 and y < h:
+				out.append([x, y, d])
+			else:
+				warnings.append("Map 'conveyors' point [%d,%d] out of bounds; skipped." % [x, y])
+	return out
+
+
+static func _validate_sorter_list(raw_list: Variant, w: int, h: int, warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_list) != TYPE_ARRAY:
+		return out
+	for pt in raw_list:
+		if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
+			var x := int(pt[0])
+			var y := int(pt[1])
+			var d := (int(pt[2]) if pt.size() >= 3 else 0) & 3
+			var mode := str(pt[3]) if pt.size() >= 4 else "auto"
+			if x >= 0 and x < w and y >= 0 and y < h:
+				out.append([x, y, d, mode])
+			else:
+				warnings.append("Map 'sorters' point [%d,%d] out of bounds; skipped." % [x, y])
+	return out
+
+
+static func _validate_starter_agv_list(raw_list: Variant, w: int, h: int, warnings: Array[String]) -> Array:
+	var out: Array = []
+	if typeof(raw_list) != TYPE_ARRAY:
+		return out
+	for pt in raw_list:
+		if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
+			var x := int(pt[0])
+			var y := int(pt[1])
+			var t := str(pt[2]) if pt.size() >= 3 else "standard"
+			if x >= 0 and x < w and y >= 0 and y < h:
+				out.append([x, y, t])
+			else:
+				warnings.append("Map 'starter_agvs' point [%d,%d] out of bounds; skipped." % [x, y])
+	return out
 
 
 static func build_default_config() -> Dictionary:
@@ -359,17 +479,21 @@ static func build_default_config() -> Dictionary:
 			],
 		},
 		"buildings": {
-			"shelf": {"tile_id": 1, "name": "Storage Shelf", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},
-			"pick_station": {"tile_id": 2, "name": "Pick Station", "cost": 80, "walkable": true, "demolishable": true, "capacity": 3, "pack_duration": 2.2, "color": "#7c3aed"},
-			"charger": {"tile_id": 3, "name": "Charging Pad", "cost": 60, "walkable": true, "demolishable": true, "capacity": 1, "charge_rate_per_sec": 22.0, "color": "#059669"},
-			"inbound": {"tile_id": 4, "name": "Inbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 4, "replenish_interval": 2.8, "service_duration": 0.55, "color": "#0284c7"},
-			"outbound": {"tile_id": 5, "name": "Outbound Dock", "cost": 0, "walkable": true, "demolishable": false, "capacity": 1, "service_duration": 0.70, "color": "#d97706"},
+			"shelf": {"tile_id": 1, "name": "存储货架", "cost": 40, "walkable": false, "demolishable": true, "capacity": 4, "color": "#334e68"},
+			"pick_station": {"tile_id": 2, "name": "拣货打包站", "cost": 80, "walkable": true, "demolishable": true, "capacity": 3, "pack_duration": 2.2, "color": "#7c3aed"},
+			"charger": {"tile_id": 3, "name": "充电桩", "cost": 60, "walkable": true, "demolishable": true, "capacity": 1, "charge_rate_per_sec": 22.0, "color": "#059669"},
+			"inbound": {"tile_id": 4, "name": "入库码头", "cost": 0, "walkable": true, "demolishable": false, "capacity": 4, "replenish_interval": 2.8, "service_duration": 0.55, "color": "#0284c7"},
+			"outbound": {"tile_id": 5, "name": "出库码头", "cost": 0, "walkable": true, "demolishable": false, "capacity": 1, "service_duration": 0.70, "color": "#d97706"},
+			"conveyor": {"tile_id": 6, "name": "定向传送带", "cost": 15, "walkable": true, "demolishable": true, "capacity": 2, "belt_speed_cells_per_sec": 1.85, "color": "#0ea5e9"},
+			"sorter": {"tile_id": 7, "name": "自动分拣口", "cost": 55, "walkable": true, "demolishable": true, "capacity": 2, "belt_speed_cells_per_sec": 2.20, "color": "#a855f7"},
 		},
 		"agv": {
 			"id": "standard",
 			"name": "标准搬运 AGV",
+			"short_name": "标准车",
 			"cost": 100,
 			"speed_cells_per_sec": 3.4,
+			"carry_capacity": 1,
 			"pickup_duration": 0.45,
 			"dropoff_duration": 0.35,
 			"max_count": 24,
@@ -380,6 +504,37 @@ static func build_default_config() -> Dictionary:
 			"low_battery_threshold": 28.0,
 			"resume_battery_threshold": 95.0,
 			"depleted_speed_multiplier": 0.38,
+			"upkeep_cost": 6,
+			"sprite_key": "standard",
+			"scale": 0.88,
+			"badge_color": "#f97316",
+			"desc": "均衡型搬运车：速度3.4 / 载重1格 / 标准能耗",
+		},
+		"agv_types": {
+			"standard": {
+				"id": "standard", "name": "标准搬运 AGV", "short_name": "标准车", "cost": 100,
+				"speed_cells_per_sec": 3.4, "carry_capacity": 1, "pickup_duration": 0.45, "dropoff_duration": 0.35,
+				"battery_max": 100.0, "drain_move_per_sec": 2.2, "drain_carry_per_sec": 3.6, "drain_idle_per_sec": 0.15,
+				"low_battery_threshold": 28.0, "resume_battery_threshold": 95.0, "depleted_speed_multiplier": 0.38,
+				"upkeep_cost": 6, "sprite_key": "standard", "scale": 0.88, "badge_color": "#f97316",
+				"desc": "均衡型搬运车：速度3.4 / 载重1格 / 标准能耗",
+			},
+			"fast": {
+				"id": "fast", "name": "高速轻量 AGV", "short_name": "高速车", "cost": 135,
+				"speed_cells_per_sec": 5.2, "carry_capacity": 1, "pickup_duration": 0.30, "dropoff_duration": 0.25,
+				"battery_max": 75.0, "drain_move_per_sec": 3.1, "drain_carry_per_sec": 4.8, "drain_idle_per_sec": 0.12,
+				"low_battery_threshold": 24.0, "resume_battery_threshold": 92.0, "depleted_speed_multiplier": 0.42,
+				"upkeep_cost": 8, "sprite_key": "fast", "scale": 0.78, "badge_color": "#38bdf8",
+				"desc": "急单先锋：速度5.2 / 载重1格 / 轻电快耗",
+			},
+			"heavy": {
+				"id": "heavy", "name": "重载多格托盘车", "short_name": "重载车", "cost": 180,
+				"speed_cells_per_sec": 2.3, "carry_capacity": 3, "pickup_duration": 0.55, "dropoff_duration": 0.45,
+				"battery_max": 160.0, "drain_move_per_sec": 2.6, "drain_carry_per_sec": 4.4, "drain_idle_per_sec": 0.20,
+				"low_battery_threshold": 36.0, "resume_battery_threshold": 95.0, "depleted_speed_multiplier": 0.35,
+				"upkeep_cost": 10, "sprite_key": "heavy", "scale": 0.98, "badge_color": "#22c55e",
+				"desc": "大宗多载：速度2.3 / 载重3格 / 高容电池",
+			},
 		},
 		"initial_layout": {
 			"inbound": [[0, 3], [0, 8]],
@@ -387,6 +542,8 @@ static func build_default_config() -> Dictionary:
 			"shelves": [[6, 5], [7, 5]],
 			"pick_stations": [[10, 5]],
 			"chargers": [[2, 1]],
-			"starter_agvs": [[1, 3], [1, 8]],
+			"conveyors": [],
+			"sorters": [],
+			"starter_agvs": [[1, 3, "standard"], [1, 8, "fast"]],
 		},
 	}

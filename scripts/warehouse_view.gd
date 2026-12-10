@@ -1,17 +1,18 @@
 extends Node2D
 
-const MAX_AGV_INSTANCES := 256
-const MAX_CARGO_INSTANCES := 2048
+const MAX_AGV_INSTANCES_PER_TYPE := 128
+const MAX_CARGO_INSTANCES := 4096
 
 var sim: WarehouseSimulation
 var hover_cell: Vector2i = Vector2i(-1, -1)
-var selected_tool: String = "shelf" # "", "shelf", "pick_station", "charger"
+var selected_tool: String = "shelf" # "", "shelf", "pick_station", "charger", "conveyor", "sorter"
+var build_dir: int = 0 # 0=E, 1=S, 2=W, 3=N
 var show_heatmap: bool = false
 var ui_font: Font = null
 
-var _agv_mm_node: MultiMeshInstance2D
+var _agv_mm_nodes: Dictionary = {} # sprite_key -> MultiMeshInstance2D
+var _agv_mms: Dictionary = {}      # sprite_key -> MultiMesh
 var _cargo_mm_node: MultiMeshInstance2D
-var _agv_mm: MultiMesh
 var _cargo_mm: MultiMesh
 
 # Real Kenney CC0 textures
@@ -24,13 +25,20 @@ var _tex_pad_inbound: Texture2D
 var _tex_pad_outbound: Texture2D
 var _tex_pad_pick: Texture2D
 var _tex_pad_charger: Texture2D
+var _tex_pad_conveyor: Texture2D
+var _tex_pad_sorter: Texture2D
 var _tex_dock_inbound: Texture2D
 var _tex_dock_outbound: Texture2D
 var _tex_pick_station: Texture2D
 var _tex_charger_coil: Texture2D
+var _tex_conveyor_track: Texture2D
+var _tex_sorter_hub: Texture2D
 var _tex_arrow_in: Texture2D
 var _tex_arrow_out: Texture2D
-var _tex_agv: Texture2D
+var _tex_arrow_green: Texture2D
+var _tex_agv_standard: Texture2D
+var _tex_agv_fast: Texture2D
+var _tex_agv_heavy: Texture2D
 var _tex_crate: Texture2D
 
 
@@ -57,13 +65,20 @@ func _load_textures() -> void:
 	_tex_pad_outbound = _load_tex("res://assets/sprites/pad_outbound.png")
 	_tex_pad_pick = _load_tex("res://assets/sprites/pad_pick.png")
 	_tex_pad_charger = _load_tex("res://assets/sprites/pad_charger.png")
+	_tex_pad_conveyor = _load_tex("res://assets/sprites/pad_conveyor.png")
+	_tex_pad_sorter = _load_tex("res://assets/sprites/pad_sorter.png")
 	_tex_dock_inbound = _load_tex("res://assets/sprites/dock_inbound.png")
 	_tex_dock_outbound = _load_tex("res://assets/sprites/dock_outbound.png")
 	_tex_pick_station = _load_tex("res://assets/sprites/pick_station.png")
 	_tex_charger_coil = _load_tex("res://assets/sprites/charger_coil.png")
+	_tex_conveyor_track = _load_tex("res://assets/sprites/conveyor_track.png")
+	_tex_sorter_hub = _load_tex("res://assets/sprites/sorter_hub.png")
 	_tex_arrow_in = _load_tex("res://assets/ui/arrow_blue_e.png")
 	_tex_arrow_out = _load_tex("res://assets/ui/arrow_yellow_e.png")
-	_tex_agv = _load_tex("res://assets/sprites/agv_carrier.png")
+	_tex_arrow_green = _load_tex("res://assets/ui/arrow_green_e.png")
+	_tex_agv_standard = _load_tex("res://assets/sprites/agv_standard.png")
+	_tex_agv_fast = _load_tex("res://assets/sprites/agv_fast.png")
+	_tex_agv_heavy = _load_tex("res://assets/sprites/agv_heavy.png")
 	_tex_crate = _load_tex("res://assets/sprites/crate_neutral.png")
 
 
@@ -91,19 +106,29 @@ func _create_2d_quad_mesh() -> ArrayMesh:
 func _setup_multimeshes() -> void:
 	var quad_2d := _create_2d_quad_mesh()
 
-	_agv_mm = MultiMesh.new()
-	_agv_mm.transform_format = MultiMesh.TRANSFORM_2D
-	_agv_mm.use_colors = true
-	_agv_mm.mesh = quad_2d
-	_agv_mm.instance_count = MAX_AGV_INSTANCES
-	_agv_mm.visible_instance_count = 0
+	# M2-2: One MultiMeshInstance2D per robot type (3 draw calls total, distinct real sprites!)
+	var agv_textures := {
+		"standard": _tex_agv_standard,
+		"fast": _tex_agv_fast,
+		"heavy": _tex_agv_heavy,
+	}
+	for skey in agv_textures.keys():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_2D
+		mm.use_colors = true
+		mm.mesh = quad_2d
+		mm.instance_count = MAX_AGV_INSTANCES_PER_TYPE
+		mm.visible_instance_count = 0
 
-	_agv_mm_node = MultiMeshInstance2D.new()
-	_agv_mm_node.name = "AgvMultiMesh"
-	_agv_mm_node.multimesh = _agv_mm
-	_agv_mm_node.texture = _tex_agv
-	_agv_mm_node.z_index = 2
-	add_child(_agv_mm_node)
+		var node := MultiMeshInstance2D.new()
+		node.name = "AgvMultiMesh_" + str(skey)
+		node.multimesh = mm
+		node.texture = agv_textures[skey]
+		node.z_index = 2
+		add_child(node)
+
+		_agv_mms[skey] = mm
+		_agv_mm_nodes[skey] = node
 
 	_cargo_mm = MultiMesh.new()
 	_cargo_mm.transform_format = MultiMesh.TRANSFORM_2D
@@ -129,60 +154,91 @@ func sync_visuals() -> void:
 
 func _update_multimeshes() -> void:
 	var cs := sim.grid.cell_size
-	var agv_idx := 0
+	var agv_counts: Dictionary = {"standard": 0, "fast": 0, "heavy": 0}
 	var cargo_idx := 0
 
-	# 1. AGV Robots (textured MultiMeshInstance2D)
-	var agv_scale_base := Vector2(cs * 0.88, cs * 0.88)
+	# 1. AGV Robots (3 distinct MultiMeshInstance2D layers by robot type)
 	for agv in sim.agvs:
-		if agv_idx >= _agv_mm.instance_count:
-			break
+		var skey := str(agv.get("sprite_key", agv.get("type", "standard")))
+		if not _agv_mms.has(skey):
+			skey = "standard"
+		var mm: MultiMesh = _agv_mms[skey]
+		var idx := int(agv_counts.get(skey, 0))
+		if idx >= mm.instance_count:
+			continue
+
 		var pos: Vector2 = agv["world_pos"]
 		var facing_x := float(agv.get("facing_x", 1.0))
 		if absf(facing_x) < 0.5:
 			facing_x = 1.0
 		var state := str(agv["state"])
-		var task_type := str(agv.get("task_type", ""))
-		var carrying_packed := bool(agv.get("carrying_packed", false))
 		var bat := float(agv.get("battery", 100.0))
 		var is_yielding := bool(agv.get("yielding", false))
+		var scale_f := float(agv.get("scale", 0.88))
 
-		var tint := Color(0.84, 0.90, 0.96)
+		# Preserve real Kenney vehicle colors (orange standard, blue fast, green heavy),
+		# modulating gently for status cues
+		var tint := Color.WHITE
 		if bat <= 0.01 and state != "charging":
-			tint = Color(1.0, 0.48, 0.48)
+			tint = Color(1.0, 0.52, 0.52)
 		elif state == "charging":
-			tint = Color(0.45, 1.0, 0.78)
-		elif state == "to_charger":
-			tint = Color(0.52, 0.94, 0.92)
+			tint = Color(0.76, 1.0, 0.86)
 		elif is_yielding:
-			tint = Color(1.0, 0.90, 0.50)
-		elif state == "waiting_dock":
-			tint = Color(0.75, 0.82, 1.0)
-		elif task_type == "restock":
-			tint = Color(0.56, 0.92, 1.0)
-		elif carrying_packed or task_type == "order_to_outbound":
-			tint = Color(0.58, 1.0, 0.72)
-		elif state != "idle":
-			tint = Color(1.0, 0.80, 0.44)
+			tint = Color(1.0, 0.94, 0.68)
+		elif state == "idle":
+			tint = Color(0.86, 0.89, 0.94)
 
-		var xform := Transform2D(0.0, Vector2(agv_scale_base.x * facing_x, agv_scale_base.y), 0.0, pos)
-		_agv_mm.set_instance_transform_2d(agv_idx, xform)
-		_agv_mm.set_instance_color(agv_idx, tint)
-		agv_idx += 1
+		var sz := cs * scale_f
+		var xform := Transform2D(0.0, Vector2(sz * facing_x, sz), 0.0, pos)
+		mm.set_instance_transform_2d(idx, xform)
+		mm.set_instance_color(idx, tint)
+		agv_counts[skey] = idx + 1
 
-		# Carried cargo crate perched on top of AGV bed
-		var carrying := str(agv["carrying_sku"])
-		if carrying != "" and cargo_idx < _cargo_mm.instance_count:
-			var cargo_size := Vector2(cs * (0.44 if carrying_packed else 0.38), cs * (0.44 if carrying_packed else 0.38))
-			var col := sim.get_sku_color(carrying).lightened(0.32 if carrying_packed else 0.18)
-			var crate_pos := pos + Vector2(-facing_x * cs * 0.08, -cs * 0.16)
+		# Carried cargo crate(s) perched on top of AGV bed (supports Heavy multi-slot cargo!)
+		var cargo_arr: Array = agv.get("cargo", [])
+		if cargo_arr.is_empty() and str(agv["carrying_sku"]) != "":
+			cargo_arr = [{"sku": str(agv["carrying_sku"]), "packed": bool(agv.get("carrying_packed", false))}]
+		var cn := cargo_arr.size()
+		for ci in range(cn):
+			if cargo_idx >= _cargo_mm.instance_count:
+				break
+			var entry: Dictionary = cargo_arr[ci]
+			var c_sku := str(entry.get("sku", ""))
+			var c_packed := bool(entry.get("packed", false))
+			var crate_f := 0.28 if cn > 1 else (0.42 if c_packed else 0.36)
+			var cargo_size := Vector2(cs * crate_f, cs * crate_f)
+			var col := sim.get_sku_color(c_sku).lightened(0.32 if c_packed else 0.18)
+			var offset := Vector2(-facing_x * cs * 0.08, -cs * 0.16)
+			if cn == 2:
+				offset = Vector2((float(ci) - 0.5) * cs * 0.28, -cs * 0.18)
+			elif cn >= 3:
+				offset = Vector2((float(ci) - 1.0) * cs * 0.25, -cs * 0.18)
+			var crate_pos := pos + offset
 			_cargo_mm.set_instance_transform_2d(cargo_idx, Transform2D(0.0, cargo_size, 0.0, crate_pos))
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
-	_agv_mm.visible_instance_count = agv_idx
+	for skey in _agv_mms.keys():
+		var mm: MultiMesh = _agv_mms[skey]
+		mm.visible_instance_count = int(agv_counts.get(skey, 0))
 
-	# 2. Shelf multi-SKU cargo crates rendered in CargoMultiMesh (up to 4 slots per shelf)
+	# 2. M2-1: In-transit Conveyor & Auto-Sorter cargo items (batched in CargoMultiMesh)
+	for item in sim.conveyor_items:
+		if cargo_idx >= _cargo_mm.instance_count:
+			break
+		var wpos: Vector2 = item["world_pos"]
+		var packed := bool(item.get("packed", false))
+		var at_end := bool(item.get("at_endpoint", false))
+		var sku := str(item.get("sku", "elec"))
+		var sz_f := 0.37 if packed else 0.31
+		var col := sim.get_sku_color(sku).lightened(0.36 if packed else 0.20)
+		if at_end:
+			col = col.lightened(0.12)
+		_cargo_mm.set_instance_transform_2d(cargo_idx, Transform2D(0.0, Vector2(cs * sz_f, cs * sz_f), 0.0, wpos))
+		_cargo_mm.set_instance_color(cargo_idx, col)
+		cargo_idx += 1
+
+	# 3. Shelf multi-SKU cargo crates rendered in CargoMultiMesh (up to 4 slots per shelf)
 	var slot_offsets: Array[Vector2] = [
 		Vector2(-0.21, -0.23),
 		Vector2(0.21, -0.23),
@@ -203,7 +259,7 @@ func _update_multimeshes() -> void:
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
-	# 3. Inbound dock buffer crates rendered in CargoMultiMesh
+	# 4. Inbound dock buffer crates rendered in CargoMultiMesh
 	var dock_offsets: Array[Vector2] = [
 		Vector2(-0.26, -0.26),
 		Vector2(-0.26, 0.08),
@@ -225,7 +281,7 @@ func _update_multimeshes() -> void:
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
-	# 4. Pick station active/packed parcels rendered in CargoMultiMesh (up to 3 slots)
+	# 5. Pick station active/packed parcels rendered in CargoMultiMesh (up to 3 slots)
 	var pick_offsets: Array[Vector2] = [
 		Vector2(-0.26, -0.24),
 		Vector2(0.0, -0.24),
@@ -249,6 +305,14 @@ func _update_multimeshes() -> void:
 			cargo_idx += 1
 
 	_cargo_mm.visible_instance_count = cargo_idx
+
+
+func _draw_rotated_texture(tex: Texture2D, center: Vector2, size: Vector2, angle: float, tint: Color = Color.WHITE) -> void:
+	if tex == null:
+		return
+	draw_set_transform(center, angle, Vector2.ONE)
+	draw_texture_rect(tex, Rect2(-size * 0.5, size), false, tint)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw() -> void:
@@ -283,6 +347,7 @@ func _draw() -> void:
 		for x in range(g.width):
 			var cell := Vector2i(x, y)
 			var rect := Rect2(Vector2(float(x) * cs, float(y) * cs), Vector2(cs, cs))
+			var center := rect.get_center()
 			var tile := g.get_tile(cell)
 
 			# Base floor texture
@@ -336,6 +401,10 @@ func _draw() -> void:
 						var ar := Rect2(rect.position + Vector2(cs * 0.66, cs * 0.34), Vector2(cs * 0.28, cs * 0.32))
 						draw_texture_rect(_tex_arrow_out, ar, false, Color.WHITE)
 					_draw_outbound_overlay(rect, cell, font)
+				WarehouseGrid.TileType.CONVEYOR:
+					_draw_conveyor_tile(rect, center, cell)
+				WarehouseGrid.TileType.SORTER:
+					_draw_sorter_tile(rect, center, cell, font)
 
 	# Subtle technical grid overlay (debug/navigation aid)
 	var grid_col := Color(0.16, 0.22, 0.28, 0.32)
@@ -346,7 +415,7 @@ func _draw() -> void:
 		var py := float(y) * cs
 		draw_line(Vector2(0.0, py), Vector2(world_size.x, py), grid_col, 1.0)
 
-	# M1-7: Optional Corridor Traffic Heatmap Overlay (procedural thermal effect over real floor)
+	# M1-7: Optional Corridor Traffic Heatmap Overlay
 	if show_heatmap:
 		var peak := maxf(1.0, sim.max_cell_traffic)
 		for y in range(g.height):
@@ -368,14 +437,14 @@ func _draw() -> void:
 				if norm >= 0.35:
 					draw_rect(hrect, Color(hcol.r, hcol.g, hcol.b, 0.85), false, 1.5)
 
-	# Active AGV A* path navigation trails, yielding rings, & battery bars (procedural effect)
-	var low_bat_th := sim.get_low_battery_threshold()
+	# Active AGV A* path navigation trails, yielding rings, & battery bars
 	for agv in sim.agvs:
 		var pos := Vector2(agv["world_pos"])
 		var st := str(agv["state"])
 		var bat := float(agv.get("battery", 100.0))
 		var bmax := maxf(1.0, float(agv.get("battery_max", 100.0)))
 		var bat_ratio := clampf(bat / bmax, 0.0, 1.0)
+		var low_bat_th := sim.get_low_battery_threshold(str(agv.get("type", "standard")))
 
 		if st == "waiting_dock":
 			draw_arc(pos, cs * 0.42, 0.0, TAU, 20, Color(0.38, 0.84, 1.0, 0.85), 2.0, true)
@@ -387,6 +456,14 @@ func _draw() -> void:
 		elif bat <= 0.01:
 			draw_arc(pos, cs * 0.44, 0.0, TAU, 20, Color(0.99, 0.28, 0.32, 0.92), 2.4, true)
 			draw_string(font, pos + Vector2(-12.0, -cs * 0.40), "低电", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.44, 0.44))
+
+		# Multi-slot cargo badge for Heavy pallet carrier
+		var cargo_n := (agv.get("cargo", []) as Array).size()
+		if cargo_n > 1:
+			var cbadge := Rect2(pos + Vector2(cs * 0.16, -cs * 0.46), Vector2(20.0, 13.0))
+			draw_rect(cbadge, Color(0.06, 0.22, 0.12, 0.92), true)
+			draw_rect(cbadge, Color(0.34, 0.96, 0.56, 0.95), false, 1.0)
+			draw_string(font, cbadge.position + Vector2(2.0, 10.5), "×%d" % cargo_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.86, 1.0, 0.90))
 
 		# Per-AGV crisp battery bar underneath sprite
 		var bar_w := cs * 0.64
@@ -418,16 +495,24 @@ func _draw() -> void:
 			line_col.a = 0.58
 			draw_polyline(pts, line_col, line_w, true)
 
-	# Hover build ghost preview (real building texture ghost + valid/invalid ring)
+	# Hover build ghost preview (supports directional conveyor/sorter preview!)
 	if g.in_bounds(hover_cell):
 		var hrect := Rect2(Vector2(float(hover_cell.x) * cs, float(hover_cell.y) * cs), Vector2(cs, cs))
+		var hcenter := hrect.get_center()
 		if selected_tool != "":
 			var check := sim.can_build(hover_cell, selected_tool)
 			var ok := bool(check["ok"])
 			var ghost_tex := _get_tool_preview_texture(selected_tool)
+			var gtint := Color(0.55, 1.0, 0.72, 0.62) if ok else Color(1.0, 0.42, 0.42, 0.52)
 			if ghost_tex != null:
-				var gtint := Color(0.55, 1.0, 0.72, 0.58) if ok else Color(1.0, 0.42, 0.42, 0.50)
-				draw_texture_rect(ghost_tex, hrect.grow(-3.0), false, gtint)
+				if selected_tool == "conveyor":
+					var rot := WarehouseGrid.dir_to_angle(build_dir) + PI * 0.5
+					_draw_rotated_texture(ghost_tex, hcenter, Vector2(cs - 6.0, cs - 6.0), rot, gtint)
+				else:
+					draw_texture_rect(ghost_tex, hrect.grow(-3.0), false, gtint)
+			if (selected_tool == "conveyor" or selected_tool == "sorter") and _tex_arrow_in != null:
+				var a_ang := WarehouseGrid.dir_to_angle(build_dir)
+				_draw_rotated_texture(_tex_arrow_in, hcenter, Vector2(cs * 0.36, cs * 0.36), a_ang, Color(1.0, 1.0, 1.0, 0.95))
 			var fill := Color(0.20, 0.85, 0.50, 0.22) if ok else Color(0.95, 0.25, 0.28, 0.24)
 			var border := Color(0.30, 0.96, 0.60, 0.95) if ok else Color(0.98, 0.35, 0.38, 0.95)
 			draw_rect(hrect.grow(-2.0), fill, true)
@@ -435,7 +520,7 @@ func _draw() -> void:
 		else:
 			draw_rect(hrect.grow(-2.0), Color(0.85, 0.94, 1.0, 0.75), false, 2.2)
 
-	# Floating economy feedback texts (procedural effect)
+	# Floating economy feedback texts
 	for ft in sim.float_texts:
 		var col: Color = ft["color"]
 		var alpha := clampf(float(ft["life"]) / float(ft["max_life"]), 0.0, 1.0)
@@ -446,17 +531,74 @@ func _draw() -> void:
 		draw_string(font, p, str(ft["text"]), HORIZONTAL_ALIGNMENT_CENTER, -1, 14, col)
 
 
+func _draw_conveyor_tile(rect: Rect2, center: Vector2, cell: Vector2i) -> void:
+	var cs := sim.grid.cell_size
+	var d := sim.grid.get_tile_dir(cell)
+	var dir_vec := Vector2(WarehouseGrid.dir_to_vec(d))
+	var ang := WarehouseGrid.dir_to_angle(d)
+	if _tex_pad_conveyor != null:
+		draw_texture_rect(_tex_pad_conveyor, rect.grow(-2.0), false, Color(0.76, 0.88, 0.98, 0.95))
+	if _tex_conveyor_track != null:
+		# scifiStructure_07 rails run vertically (N-S), so add PI/2 to align with East=0
+		_draw_rotated_texture(_tex_conveyor_track, center, Vector2(cs - 6.0, cs - 6.0), ang + PI * 0.5, Color(0.78, 0.92, 1.0, 0.96))
+
+	# Animated directional chevron arrows gliding along the belt
+	if _tex_arrow_in != null:
+		var phase := sim.conveyor_phase
+		for k in range(2):
+			var t := fmod(phase + float(k) * 0.5, 1.0)
+			var offset := dir_vec * ((t - 0.5) * cs * 0.62)
+			var alpha := clampf(sin(t * PI) * 1.15, 0.35, 0.95)
+			_draw_rotated_texture(_tex_arrow_in, center + offset, Vector2(cs * 0.24, cs * 0.24), ang, Color(0.70, 0.95, 1.0, alpha))
+
+
+func _draw_sorter_tile(rect: Rect2, center: Vector2, cell: Vector2i, font: Font) -> void:
+	var cs := sim.grid.cell_size
+	var d := sim.grid.get_tile_dir(cell)
+	var ang := WarehouseGrid.dir_to_angle(d)
+	var sdata: Dictionary = sim.sorters.get(cell, {})
+	var mode := str(sdata.get("mode", "auto"))
+
+	if _tex_pad_sorter != null:
+		draw_texture_rect(_tex_pad_sorter, rect.grow(-2.0), false, Color(0.88, 0.76, 1.0, 0.96))
+	if _tex_sorter_hub != null:
+		draw_texture_rect(_tex_sorter_hub, rect.grow(-5.0), false, Color(0.84, 0.78, 1.0, 1.0))
+
+	# Primary forward direction arrow
+	if _tex_arrow_out != null:
+		var fwd_off := Vector2(WarehouseGrid.dir_to_vec(d)) * (cs * 0.22)
+		_draw_rotated_texture(_tex_arrow_out, center + fwd_off, Vector2(cs * 0.26, cs * 0.26), ang, Color.WHITE)
+
+	# Connected side branch arrows (visualizes multi-way sorting outputs!)
+	if _tex_arrow_green != null:
+		for sd in [(d + 3) & 3, (d + 1) & 3]:
+			var nxt := cell + WarehouseGrid.dir_to_vec(sd)
+			if not sim.grid.in_bounds(nxt):
+				continue
+			var nt := sim.grid.get_tile(nxt)
+			if sim.grid.is_conveyor_tile(nt) or nt == WarehouseGrid.TileType.OUTBOUND or nt == WarehouseGrid.TileType.PICK_STATION or nt == WarehouseGrid.TileType.SHELF:
+				var s_off := Vector2(WarehouseGrid.dir_to_vec(sd)) * (cs * 0.28)
+				var s_ang := WarehouseGrid.dir_to_angle(sd)
+				_draw_rotated_texture(_tex_arrow_green, center + s_off, Vector2(cs * 0.22, cs * 0.22), s_ang, Color.WHITE)
+
+	# Top mode indicator badge ("智" for auto routing, or SKU color + initial)
+	var badge_rect := Rect2(rect.position + Vector2(3.0, 3.0), Vector2(18.0, 14.0))
+	var bcol := Color(0.68, 0.42, 0.98) if mode == "auto" else sim.get_sku_color(mode)
+	draw_rect(badge_rect, Color(0.10, 0.08, 0.18, 0.92), true)
+	draw_rect(badge_rect, bcol, false, 1.2)
+	var lbl := "智" if mode == "auto" else sim.get_sku_label(mode).substr(0, 1)
+	draw_string(font, badge_rect.position + Vector2(3.0, 11.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, bcol.lightened(0.35))
+
+
 func _draw_shelf_overlay(rect: Rect2, cell: Vector2i, cap: int) -> void:
 	var items: Array = sim.grid.shelf_stock.get(cell, [])
 	var res_in := sim.grid.get_shelf_reserved_in(cell)
 	var flt := sim.grid.get_shelf_filter(cell)
 
-	# Dedicated SKU filter stripe along top edge of shelf
 	if flt != "":
 		var fcol := sim.get_sku_color(flt)
 		draw_rect(Rect2(rect.position + Vector2(5.0, 3.0), Vector2(rect.size.x - 10.0, 3.0)), fcol, true)
 
-	# Bottom slot capacity pips (shows multi-SKU stock, incoming restock reservation, and empty capacity)
 	var slots := maxi(1, cap)
 	var pad := 5.0
 	var gap := 2.0
@@ -511,7 +653,6 @@ func _draw_inbound_overlay(rect: Rect2, cell: Vector2i, font: Font) -> void:
 	var cap := sim.get_building_capacity("inbound")
 	var ratio := 1.0 if buf.size() >= cap else clampf(1.0 - timer / interval, 0.0, 1.0)
 
-	# Replenish timer progress strip at bottom of dock
 	var bar_bg := Rect2(rect.position + Vector2(4.0, rect.size.y - 7.0), Vector2(rect.size.x - 8.0, 4.0))
 	draw_rect(bar_bg, Color(0.08, 0.12, 0.18, 0.85), true)
 	var fill_col := Color(0.32, 0.94, 0.62) if buf.size() >= cap else Color(0.32, 0.82, 1.0)
@@ -532,7 +673,6 @@ func _draw_outbound_overlay(rect: Rect2, cell: Vector2i, font: Font) -> void:
 	var busy := int(dock.get("active_agv_id", -1)) != -1
 	var prog := clampf(float(dock.get("service_progress", 0.0)), 0.0, 1.0)
 
-	# Dispatch progress bar at bottom of outbound dock
 	var bar_bg := Rect2(rect.position + Vector2(4.0, rect.size.y - 7.0), Vector2(rect.size.x - 8.0, 4.0))
 	draw_rect(bar_bg, Color(0.10, 0.10, 0.14, 0.85), true)
 	if busy:
@@ -580,5 +720,9 @@ func _get_tool_preview_texture(tool_key: String) -> Texture2D:
 			return _tex_pick_station
 		"charger":
 			return _tex_charger_coil
+		"conveyor":
+			return _tex_conveyor_track
+		"sorter":
+			return _tex_sorter_hub
 		_:
 			return null

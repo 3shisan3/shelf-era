@@ -122,22 +122,38 @@ def main() -> int:
                 page.mouse.move(build_x, build_y)
                 page.wait_for_timeout(250)
                 page.mouse.click(build_x, build_y)
-                page.wait_for_timeout(300)
+                page.wait_for_timeout(250)
 
-                # 2. Buy a new AGV (B), switch to 2x speed (F), collapse & re-expand orders (O),
-                #    toggle Operations & Ledger panel (T) and Corridor Traffic Heatmap (H)
+                # 1b. M2-1: Switch to Conveyor tool (Key4), rotate (KeyR), and build a conveyor segment
+                page.keyboard.press("Digit4")
+                page.wait_for_timeout(150)
+                page.keyboard.press("KeyR")
+                page.wait_for_timeout(150)
+                conv_x = box["x"] + box["width"] * 0.46
+                conv_y = box["y"] + box["height"] * 0.45
+                page.mouse.move(conv_x, conv_y)
+                page.wait_for_timeout(150)
+                page.mouse.click(conv_x, conv_y)
+                page.wait_for_timeout(200)
+
+                # 2. M2-2: Buy a Fast AGV (N) and Standard AGV (B), switch to 2x speed (F),
+                #    collapse & re-expand orders (O), toggle Stats panel (T)
+                page.keyboard.press("KeyN")
+                page.wait_for_timeout(250)
                 page.keyboard.press("KeyB")
                 page.wait_for_timeout(250)
                 page.keyboard.press("KeyF")
                 page.wait_for_timeout(250)
                 page.keyboard.press("KeyO")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(200)
                 page.keyboard.press("KeyO")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(200)
                 page.keyboard.press("KeyT")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(200)
                 page.keyboard.press("KeyH")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(200)
+                page.keyboard.press("KeyH")
+                page.wait_for_timeout(200)
 
                 # 3. Test Pause overlay (Space) and optionally capture it, then Resume
                 page.keyboard.press("Space")

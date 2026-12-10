@@ -49,6 +49,26 @@
       "capacity": 1,
       "service_duration": 0.70,
       "color": "#d97706"
+    },
+    "conveyor": {
+      "tile_id": 6,
+      "name": "定向传送带",
+      "cost": 15,
+      "walkable": true,
+      "demolishable": true,
+      "capacity": 2,
+      "belt_speed_cells_per_sec": 1.85,
+      "color": "#0ea5e9"
+    },
+    "sorter": {
+      "tile_id": 7,
+      "name": "自动分拣口",
+      "cost": 55,
+      "walkable": true,
+      "demolishable": true,
+      "capacity": 2,
+      "belt_speed_cells_per_sec": 2.20,
+      "color": "#a855f7"
     }
   }
 }

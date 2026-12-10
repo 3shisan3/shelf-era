@@ -12,7 +12,7 @@ func _assert(cond: bool, msg: String) -> void:
 
 
 func _initialize() -> void:
-	print("=== Shelf Era Headless Self-Check (M0 + M1-1..M1-7) ===")
+	print("=== Shelf Era Headless Self-Check (M0 + M1 + M2-1 + M2-2) ===")
 
 	# 1. ConfigLoader: valid externalized tables + map load with 0 warnings
 	var valid_bundle := ConfigLoader.load_bundle("res://data/config.json")
@@ -301,7 +301,159 @@ func _initialize() -> void:
 	_assert(float(dep_agv["battery"]) <= 0.001 and sim.battery_depleted_alerts >= 1 and drained_alerts.size() >= 1, "M1-5: Depleted battery triggers alert banner & SFX (alerts=%d)" % drained_alerts.size())
 	_assert(dist_depleted < normal_dist * 0.65, "M1-5: Depleted AGV slows down significantly (moved=%.1fpx vs normal=%.1fpx)" % [dist_depleted, normal_dist])
 
-	# 11. Pause freezes simulation elapsed time
+	# 11. M2-1: Directional Conveyor Belts, Auto-Sorter Routing, 100+ Items & AGV Synergy
+	sim.reset()
+	sim.gold = 2000
+	# Build & rotate a conveyor and sorter
+	var conv_build := sim.try_build(Vector2i(4, 4), "conveyor", 0)
+	_assert(bool(conv_build["ok"]) and sim.grid.get_tile(Vector2i(4, 4)) == WarehouseGrid.TileType.CONVEYOR and sim.grid.get_tile_dir(Vector2i(4, 4)) == 0, "M2-1: Directional conveyor built at (4,4) facing East")
+	var rot_res := sim.rotate_tile(Vector2i(4, 4))
+	_assert(bool(rot_res["ok"]) and sim.grid.get_tile_dir(Vector2i(4, 4)) == 1, "M2-1: Conveyor rotates cleanly clockwise (E -> S)")
+	var srt_build := sim.try_build(Vector2i(4, 5), "sorter", 0)
+	_assert(bool(srt_build["ok"]) and sim.grid.get_tile(Vector2i(4, 5)) == WarehouseGrid.TileType.SORTER and sim.sorters.has(Vector2i(4, 5)), "M2-1: Auto-sorter built & registered at (4,5)")
+	var smode := sim.cycle_sorter_mode(Vector2i(4, 5))
+	_assert(smode == "elec", "M2-1: Sorter mode cycles from auto -> elec SKU side-filter")
+	sim.try_demolish(Vector2i(4, 4))
+	sim.try_demolish(Vector2i(4, 5))
+
+	# Test 11a: Sorter smart routing (packed parcel -> North branch -> Outbound Dock completes order; raw crate -> East branch -> belt end -> AGV pickup)
+	sim.reset()
+	sim.gold = 1000
+	sim.orders.clear()
+	sim.conveyor_items.clear()
+	# Isolate AGVs far from (11,4) so conveyor/sorter handles packed parcel directly
+	sim.agvs = [sim.agvs[0]]
+	sim._abort_agv_task(sim.agvs[0], false)
+	sim.agvs[0]["grid_pos"] = Vector2i(2, 10)
+	sim.agvs[0]["world_pos"] = sim.grid.cell_to_world(Vector2i(2, 10))
+	sim.agvs[0]["battery"] = 100.0
+	# Add a packed order on belt at (11,4) heading into Sorter(12,4) which splits North to Outbound(19,3)
+	sim.orders.append({
+		"id": 801, "sku": "elec", "reward": 50, "deadline": 40.0, "time_left": 40.0,
+		"state": "on_conveyor", "agv_id": -1, "from_shelf": true, "pick_station": Vector2i(10, 4), "pack_progress": 1.0,
+	})
+	sim._spawn_conveyor_item(Vector2i(11, 4), "elec", true, 801, true, 2)
+	# Also place a raw crate at (11,4) behind/on feeder (1,3) -> (3,3) endpoint for AGV synergy pickup
+	sim._spawn_conveyor_item(Vector2i(1, 3), "med", false, -1, false, 2)
+	sim.orders.append({
+		"id": 802, "sku": "med", "reward": 45, "deadline": 40.0, "time_left": 40.0,
+		"state": "pending", "agv_id": -1, "from_shelf": false, "pick_station": Vector2i(-1, -1), "pack_progress": 0.0,
+	})
+	# Clear med from shelves/inbounds so AGV MUST pick up from conveyor endpoint (3,3)
+	for sc_var in sim.grid.shelf_stock.keys():
+		sim.grid.shelf_stock[sc_var] = []
+		sim.grid.shelf_reserved_out[sc_var] = []
+	for ib_var in sim.inbound_docks.keys():
+		sim.inbound_docks[ib_var]["stock"] = []
+		sim.inbound_docks[ib_var]["replenish_timer"] = 99.0
+
+	sim.conveyor_delivered_total = 0
+	sim.sorter_routed_total = 0
+	sim.conveyor_agv_pickups_total = 0
+	sim.set_speed(2.0)
+	for _tick in range(260): # 26s simulated time
+		sim.step(0.05)
+		if sim.conveyor_delivered_total >= 1 and sim.conveyor_agv_pickups_total >= 1:
+			break
+	_assert(sim.sorter_routed_total >= 1, "M2-1: Auto-sorter dynamically routed cargo at junction (routed=%d)" % sim.sorter_routed_total)
+	_assert(sim.conveyor_delivered_total >= 1, "M2-1: Packed parcel routed by sorter along conveyor to Outbound Dock and completed order (conv_delivered=%d)" % sim.conveyor_delivered_total)
+	_assert(sim.conveyor_agv_pickups_total >= 1, "M2-1: AGV picked up cargo from conveyor belt endpoint (synergy_pickups=%d)" % sim.conveyor_agv_pickups_total)
+
+	# Test 11b: Sorter SKU side-filter diverts matching SKU to side branch and lets non-matching go straight
+	sim.reset()
+	sim.orders.clear()
+	sim.conveyor_items.clear()
+	sim.agvs.clear()
+	sim.sorters[Vector2i(12, 4)]["mode"] = "elec"
+	var item_match := sim._spawn_conveyor_item(Vector2i(12, 4), "elec", false, -1, false, 2)
+	item_match["progress"] = 0.5
+	var dir_match := sim._decide_sorter_direction(Vector2i(12, 4), item_match)
+	var item_other := sim._spawn_conveyor_item(Vector2i(12, 4), "part", false, -1, false, 2)
+	item_other["progress"] = 0.5
+	var dir_other := sim._decide_sorter_direction(Vector2i(12, 4), item_other)
+	_assert(dir_match == 3 and dir_other == 0, "M2-1: Sorter SKU filter diverts matching 'elec' North (dir=%d) and sends 'part' straight East (dir=%d)" % [dir_match, dir_other])
+
+	# Test 11c: 120+ simultaneous conveyor items stress check (no errors, smooth advancement)
+	sim.reset()
+	sim.orders.clear()
+	sim.conveyor_items.clear()
+	sim.agvs.clear()
+	for k in range(120):
+		var cx := 1 + (k % 16)
+		var cy := 1 + (k / 16) % 10
+		if sim.grid.get_tile(Vector2i(cx, cy)) == WarehouseGrid.TileType.FLOOR:
+			sim.grid.set_tile(Vector2i(cx, cy), WarehouseGrid.TileType.CONVEYOR, 0)
+		if sim.grid.is_conveyor_cell(Vector2i(cx, cy)):
+			sim._spawn_conveyor_item(Vector2i(cx, cy), "elec", false, -1, false, 2)
+	var stress_start_n := sim.conveyor_items.size()
+	sim.conveyor_moved_cells_total = 0
+	for _tick in range(40):
+		sim._update_conveyors(0.05)
+	_assert(stress_start_n >= 100 and sim.conveyor_moved_cells_total > 0, "M2-1: Conveyor network smoothly handles >= 100 in-transit items (items=%d, cell_moves=%d)" % [stress_start_n, sim.conveyor_moved_cells_total])
+
+	# 12. M2-2: Multi-Type JSON-Driven Robots (>= 3 types: standard, fast, heavy)
+	sim.reset()
+	var type_order := sim.get_agv_type_order()
+	_assert(type_order.size() >= 3 and type_order.has("standard") and type_order.has("fast") and type_order.has("heavy"), "M2-2: >= 3 robot types loaded from data/agvs.json (%s)" % str(type_order))
+	var cfg_std := sim.get_agv_type_cfg("standard")
+	var cfg_fast := sim.get_agv_type_cfg("fast")
+	var cfg_heavy := sim.get_agv_type_cfg("heavy")
+	_assert(float(cfg_fast["speed_cells_per_sec"]) > float(cfg_std["speed_cells_per_sec"]) and float(cfg_std["speed_cells_per_sec"]) > float(cfg_heavy["speed_cells_per_sec"]), "M2-2: Speed hierarchy fast(%.1f) > standard(%.1f) > heavy(%.1f)" % [float(cfg_fast["speed_cells_per_sec"]), float(cfg_std["speed_cells_per_sec"]), float(cfg_heavy["speed_cells_per_sec"])])
+	_assert(int(cfg_heavy["carry_capacity"]) >= 3 and int(cfg_std["carry_capacity"]) == 1, "M2-2: Heavy pallet carrier supports multi-slot carry_capacity (%d vs standard %d)" % [int(cfg_heavy["carry_capacity"]), int(cfg_std["carry_capacity"])])
+
+	# Buying each robot type deducts its JSON-configured cost
+	sim.gold = 1000
+	var b_std := sim.try_buy_agv("standard")
+	var b_fast := sim.try_buy_agv("fast")
+	var b_heavy := sim.try_buy_agv("heavy")
+	var expected_gold := 1000 - int(cfg_std["cost"]) - int(cfg_fast["cost"]) - int(cfg_heavy["cost"])
+	_assert(bool(b_std["ok"]) and bool(b_fast["ok"]) and bool(b_heavy["ok"]) and sim.gold == expected_gold, "M2-2: Buying standard/fast/heavy deducts JSON prices (gold=%d, expected=%d)" % [sim.gold, expected_gold])
+
+	# Speed & battery drain runtime differentiation test (Fast vs Standard vs Heavy)
+	sim.reset()
+	sim.orders.clear()
+	sim.agvs.clear()
+	var r_std := sim._spawn_agv_at(Vector2i(2, 4), "standard")
+	var r_fast := sim._spawn_agv_at(Vector2i(2, 6), "fast")
+	var r_heavy := sim._spawn_agv_at(Vector2i(2, 8), "heavy")
+	for r_info in [[r_std, Vector2i(10, 4)], [r_fast, Vector2i(10, 6)], [r_heavy, Vector2i(10, 8)]]:
+		var ra: Dictionary = r_info[0]
+		var tgt: Vector2i = r_info[1]
+		ra["state"] = "to_pickup"
+		ra["target_cell"] = tgt
+		ra["path"] = sim.grid.find_path(ra["grid_pos"], tgt)
+		ra["path_index"] = 1
+	for _t in range(16): # 0.8s simulated time in normal 0.05s ticks
+		sim._update_agvs(0.05)
+	var d_std := Vector2(r_std["world_pos"]).distance_to(sim.grid.cell_to_world(Vector2i(2, 4)))
+	var d_fast := Vector2(r_fast["world_pos"]).distance_to(sim.grid.cell_to_world(Vector2i(2, 6)))
+	var d_heavy := Vector2(r_heavy["world_pos"]).distance_to(sim.grid.cell_to_world(Vector2i(2, 8)))
+	_assert(d_fast > d_std and d_std > d_heavy, "M2-2: Runtime movement reflects JSON speeds (fast=%.1fpx > std=%.1fpx > heavy=%.1fpx)" % [d_fast, d_std, d_heavy])
+	var drain_fast := float(cfg_fast["battery_max"]) - float(r_fast["battery"])
+	var drain_std := float(cfg_std["battery_max"]) - float(r_std["battery"])
+	_assert(drain_fast > drain_std, "M2-2: Fast lightweight AGV drains energy faster than standard AGV (fast=-%.2f vs std=-%.2f)" % [drain_fast, drain_std])
+
+	# Heavy multi-slot batch restock test: 1 Heavy AGV loads >= 2 crates from Inbound(0,8) to empty shelf in 1 trip!
+	sim.reset()
+	sim.orders.clear()
+	sim.conveyor_items.clear()
+	sim.agvs.clear()
+	var heavy_agv := sim._spawn_agv_at(Vector2i(1, 8), "heavy")
+	sim.inbound_docks[Vector2i(0, 8)]["stock"] = ["elec", "pack", "part"]
+	sim.inbound_docks[Vector2i(0, 8)]["reserved_out"] = []
+	for sc_var in sim.grid.shelf_stock.keys():
+		sim.grid.shelf_stock[sc_var] = []
+		sim.grid.shelf_reserved_in[sc_var] = 0
+	sim.heavy_batch_trips_total = 0
+	sim.restocked_total = 0
+	sim.set_speed(2.0)
+	for _tick in range(180): # 18s simulated time
+		sim.step(0.05)
+		if sim.heavy_batch_trips_total >= 1 and sim.restocked_total >= 2:
+			break
+	_assert(sim.heavy_batch_trips_total >= 1 and sim.restocked_total >= 2, "M2-2: Heavy pallet carrier executes multi-slot batch restock in one trip (batch_trips=%d, restocked=%d, type=%s)" % [sim.heavy_batch_trips_total, sim.restocked_total, str(heavy_agv["type"])])
+
+	# 13. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time
 	sim.paused = true
 	sim.step(1.0)

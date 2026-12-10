@@ -27,6 +27,9 @@ var pick_stations: Dictionary = {}   # Vector2i -> Dictionary
 var inbound_docks: Dictionary = {}   # Vector2i -> Dictionary
 var outbound_docks: Dictionary = {}  # Vector2i -> Dictionary
 var chargers: Dictionary = {}        # Vector2i -> Dictionary (M1-5)
+var sorters: Dictionary = {}         # Vector2i -> Dictionary (M2-1)
+var conveyor_items: Array[Dictionary] = [] # M2-1: flat list of items on conveyors/sorters
+var conveyor_phase: float = 0.0
 var float_texts: Array[Dictionary] = []
 var events: Array[String] = []
 var alerts: Array[String] = []
@@ -40,6 +43,14 @@ var avoidance_repaths: int = 0
 var avoidance_sidesteps: int = 0
 var charges_completed_total: int = 0
 var battery_depleted_alerts: int = 0
+# M2-1 & M2-2 telemetry
+var conveyor_moved_cells_total: int = 0
+var conveyor_delivered_total: int = 0
+var conveyor_routed_to_pick_total: int = 0
+var conveyor_restocked_total: int = 0
+var sorter_routed_total: int = 0
+var conveyor_agv_pickups_total: int = 0
+var heavy_batch_trips_total: int = 0
 
 # M1-6: Gold economy & operating ledger
 var ledger: Dictionary = {}
@@ -57,6 +68,7 @@ var completed_order_times: Array[float] = []
 
 var _next_agv_id: int = 1
 var _next_order_id: int = 1
+var _next_conveyor_item_id: int = 1
 var _order_spawn_timer: float = 0.0
 var _sku_list: Array[Dictionary] = []
 var _sku_colors: Dictionary = {}
@@ -120,6 +132,14 @@ func reset() -> void:
 	avoidance_sidesteps = 0
 	charges_completed_total = 0
 	battery_depleted_alerts = 0
+	conveyor_moved_cells_total = 0
+	conveyor_delivered_total = 0
+	conveyor_routed_to_pick_total = 0
+	conveyor_restocked_total = 0
+	sorter_routed_total = 0
+	conveyor_agv_pickups_total = 0
+	heavy_batch_trips_total = 0
+	conveyor_phase = 0.0
 	ledger = {
 		"order_income": 0,
 		"demolish_refund": 0,
@@ -151,11 +171,14 @@ func reset() -> void:
 	inbound_docks.clear()
 	outbound_docks.clear()
 	chargers.clear()
+	sorters.clear()
+	conveyor_items.clear()
 	float_texts.clear()
 	events.clear()
 	alerts.clear()
 	_next_agv_id = 1
 	_next_order_id = 1
+	_next_conveyor_item_id = 1
 	_rng.seed = 20261208
 
 	_apply_initial_layout()
@@ -191,6 +214,7 @@ func _register_inbound_dock(cell: Vector2i, dock_idx: int) -> void:
 		"reserved_out": [],
 		"replenish_timer": interval * (0.5 + 0.3 * float(dock_idx % 2)),
 		"replenish_interval": interval,
+		"belt_feed_cd": 0.4,
 		"active_agv_id": -1,
 		"queue": [],
 		"total_received": init_stock.size(),
@@ -214,6 +238,16 @@ func _register_charger(cell: Vector2i) -> void:
 		"active_agv_id": -1,
 		"reserved_agv_id": -1,
 		"total_charges": 0,
+	}
+
+
+func _register_sorter(cell: Vector2i, dir: int = 0, mode: String = "auto") -> void:
+	sorters[cell] = {
+		"cell": cell,
+		"dir": dir & 3,
+		"mode": mode if mode != "" else "auto",
+		"routed_count": 0,
+		"last_out_dir": dir & 3,
 	}
 
 
@@ -252,26 +286,52 @@ func _apply_initial_layout() -> void:
 		grid.set_tile(cell, WarehouseGrid.TileType.CHARGER)
 		_register_charger(cell)
 
+	for pt in layout.get("conveyors", []):
+		var cell := Vector2i(int(pt[0]), int(pt[1]))
+		var dir := int(pt[2]) if pt.size() >= 3 else 0
+		grid.set_tile(cell, WarehouseGrid.TileType.CONVEYOR, dir)
+
+	for pt in layout.get("sorters", []):
+		var cell := Vector2i(int(pt[0]), int(pt[1]))
+		var dir := int(pt[2]) if pt.size() >= 3 else 0
+		var mode := str(pt[3]) if pt.size() >= 4 else "auto"
+		grid.set_tile(cell, WarehouseGrid.TileType.SORTER, dir)
+		_register_sorter(cell, dir, mode)
+
 	for pt in layout.get("starter_agvs", []):
-		_spawn_agv_at(Vector2i(int(pt[0]), int(pt[1])))
+		var cell := Vector2i(int(pt[0]), int(pt[1]))
+		var t_id := str(pt[2]) if pt.size() >= 3 else get_default_agv_type()
+		_spawn_agv_at(cell, t_id)
 
 
-func _spawn_agv_at(cell: Vector2i) -> Dictionary:
-	var bmax := get_agv_battery_max()
+func _spawn_agv_at(cell: Vector2i, type_id: String = "") -> Dictionary:
+	var resolved_type := type_id if type_id != "" else get_default_agv_type()
+	var tcfg := get_agv_type_cfg(resolved_type)
+	resolved_type = str(tcfg.get("id", "standard"))
+	var bmax := float(tcfg.get("battery_max", 100.0))
 	var agv := {
 		"id": _next_agv_id,
+		"type": resolved_type,
+		"name": str(tcfg.get("name", "标准搬运 AGV")),
+		"short_name": str(tcfg.get("short_name", "标准车")),
+		"carry_capacity": int(tcfg.get("carry_capacity", 1)),
+		"sprite_key": str(tcfg.get("sprite_key", resolved_type)),
+		"scale": float(tcfg.get("scale", 0.88)),
 		"grid_pos": cell,
 		"world_pos": grid.cell_to_world(cell),
 		"heading": 0.0,
 		"facing_x": 1.0,
 		"state": "idle", # idle, to_pickup, picking, to_dropoff, dropping, waiting_dock, to_charger, charging, sidestep
-		"task_type": "", # "", "order_to_pick", "order_to_outbound", "restock", "charge"
+		"task_type": "", # "", "order_to_pick", "order_to_outbound", "conveyor_to_outbound", "restock", "charge"
 		"path": _make_empty_path(),
 		"path_index": 0,
 		"order_id": -1,
+		"batch_order_ids": [], # M2-2: extra packed order IDs for multi-slot heavy carrier
 		"carrying_sku": "",
 		"carrying_packed": false,
+		"cargo": [],           # M2-2: Array of {"sku": String, "packed": bool, "order_id": int}
 		"pickup_shelf": Vector2i(-1, -1),
+		"pickup_conveyor_item_id": -1, # M2-1: AGV-conveyor endpoint synergy
 		"pick_station": Vector2i(-1, -1),
 		"dock_cell": Vector2i(-1, -1),
 		"dock_kind": "",
@@ -282,6 +342,8 @@ func _spawn_agv_at(cell: Vector2i) -> Dictionary:
 		"timer_max": 0.5,
 		"is_restock": false,
 		"restock_sku": "",
+		"batch_restock_skus": [], # M2-2: multi-slot restock SKUs for heavy carrier
+		"restock_from_conveyor": false,
 		# M1-4: Avoidance & smart dispatch state
 		"reserved_cell": Vector2i(-1, -1),
 		"yielding": false,
@@ -315,9 +377,17 @@ func get_building_capacity(building_key: String) -> int:
 	var fallback := 4
 	if building_key == "pick_station":
 		fallback = 3
+	elif building_key == "conveyor" or building_key == "sorter":
+		fallback = 2
 	elif building_key == "outbound" or building_key == "charger":
 		fallback = 1
 	return int(get_building_cfg(building_key).get("capacity", fallback))
+
+
+func get_conveyor_speed(tile_type: int = WarehouseGrid.TileType.CONVEYOR) -> float:
+	if tile_type == WarehouseGrid.TileType.SORTER:
+		return float(get_building_cfg("sorter").get("belt_speed_cells_per_sec", 2.2))
+	return float(get_building_cfg("conveyor").get("belt_speed_cells_per_sec", 1.85))
 
 
 func get_pick_pack_duration() -> float:
@@ -334,29 +404,59 @@ func get_dock_service_duration(kind: String) -> float:
 	return float(get_building_cfg("outbound").get("service_duration", 0.70))
 
 
-func get_agv_cost() -> int:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	return int(agv_cfg.get("cost", 100))
+func get_default_agv_type() -> String:
+	return str(config.get("agv_default_type", "standard"))
+
+
+func get_agv_type_order() -> Array[String]:
+	var out: Array[String] = []
+	var raw: Variant = config.get("agv_type_order", [])
+	if typeof(raw) == TYPE_ARRAY:
+		for k in raw:
+			out.append(str(k))
+	if out.is_empty():
+		out.append("standard")
+	return out
+
+
+func get_agv_type_cfg(type_id: String = "") -> Dictionary:
+	var types: Dictionary = config.get("agv_types", {})
+	var key := type_id if type_id != "" else get_default_agv_type()
+	if types.has(key):
+		return types[key]
+	if types.has("standard"):
+		return types["standard"]
+	return config.get("agv", {})
+
+
+func get_agv_type_counts() -> Dictionary:
+	var counts: Dictionary = {}
+	for tk in get_agv_type_order():
+		counts[tk] = 0
+	for agv in agvs:
+		var tk := str(agv.get("type", "standard"))
+		counts[tk] = int(counts.get(tk, 0)) + 1
+	return counts
+
+
+func get_agv_cost(type_id: String = "") -> int:
+	return int(get_agv_type_cfg(type_id).get("cost", 100))
 
 
 func get_agv_max_count() -> int:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	return int(agv_cfg.get("max_count", 24))
+	return int(config.get("agv_max_count", config.get("agv", {}).get("max_count", 24)))
 
 
-func get_agv_battery_max() -> float:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	return float(agv_cfg.get("battery_max", 100.0))
+func get_agv_battery_max(type_id: String = "") -> float:
+	return float(get_agv_type_cfg(type_id).get("battery_max", 100.0))
 
 
-func get_low_battery_threshold() -> float:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	return float(agv_cfg.get("low_battery_threshold", 28.0))
+func get_low_battery_threshold(type_id: String = "") -> float:
+	return float(get_agv_type_cfg(type_id).get("low_battery_threshold", 28.0))
 
 
-func get_resume_battery_threshold() -> float:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	return float(agv_cfg.get("resume_battery_threshold", 95.0))
+func get_resume_battery_threshold(type_id: String = "") -> float:
+	return float(get_agv_type_cfg(type_id).get("resume_battery_threshold", 95.0))
 
 
 func get_charger_rate() -> float:
@@ -378,8 +478,12 @@ func get_bankruptcy_line() -> int:
 func get_projected_upkeep() -> int:
 	var econ_cfg: Dictionary = config.get("economy", {})
 	var base_cost := int(econ_cfg.get("facility_upkeep_base", 10))
-	var agv_cost := int(econ_cfg.get("agv_upkeep_per_unit", 6)) * agvs.size()
-	var build_cnt := grid.shelf_stock.size() + pick_stations.size() + chargers.size()
+	var agv_cost := 0
+	var default_agv_upkeep := int(econ_cfg.get("agv_upkeep_per_unit", 6))
+	for agv in agvs:
+		var tcfg := get_agv_type_cfg(str(agv.get("type", "standard")))
+		agv_cost += int(tcfg.get("upkeep_cost", default_agv_upkeep))
+	var build_cnt := grid.shelf_stock.size() + pick_stations.size() + chargers.size() + sorters.size()
 	var build_cost := int(econ_cfg.get("building_upkeep_per_unit", 1)) * build_cnt
 	return base_cost + agv_cost + build_cost
 
@@ -448,6 +552,11 @@ func get_analytics_summary() -> Dictionary:
 		"avoidance_repaths": avoidance_repaths,
 		"charges_completed": charges_completed_total,
 		"max_cell_traffic": max_cell_traffic,
+		"conveyor_items_active": conveyor_items.size(),
+		"conveyor_delivered": conveyor_delivered_total,
+		"sorter_routed": sorter_routed_total,
+		"conveyor_agv_pickups": conveyor_agv_pickups_total,
+		"heavy_batch_trips": heavy_batch_trips_total,
 	}
 
 
@@ -459,8 +568,8 @@ func get_fleet_battery_summary() -> Dictionary:
 	var charging_n := 0
 	var low_n := 0
 	var depleted_n := 0
-	var low_th := get_low_battery_threshold()
 	for agv in agvs:
+		var low_th := get_low_battery_threshold(str(agv.get("type", "standard")))
 		var bmax := maxf(1.0, float(agv.get("battery_max", 100.0)))
 		var bat := clampf(float(agv.get("battery", bmax)), 0.0, bmax)
 		var pct := (bat / bmax) * 100.0
@@ -536,6 +645,38 @@ func cycle_shelf_filter(cell: Vector2i) -> String:
 	var next_id := ids[(idx + 1) % ids.size()]
 	grid.set_shelf_filter(cell, next_id)
 	return next_id
+
+
+func get_sorter_mode_label(mode: String) -> String:
+	if mode == "" or mode == "auto":
+		return "智能分流"
+	return "侧分:" + get_sku_label(mode)
+
+
+func cycle_sorter_mode(cell: Vector2i) -> String:
+	if not sorters.has(cell):
+		return ""
+	var cur := str(sorters[cell].get("mode", "auto"))
+	var modes: Array[String] = ["auto"]
+	for item in _sku_list:
+		modes.append(str(item.get("id", "elec")))
+	var idx := modes.find(cur)
+	var next_mode := modes[(idx + 1) % modes.size()]
+	sorters[cell]["mode"] = next_mode
+	return next_mode
+
+
+func rotate_tile(cell: Vector2i) -> Dictionary:
+	if not grid.in_bounds(cell):
+		return {"ok": false, "dir": 0}
+	var t := grid.get_tile(cell)
+	if not grid.is_conveyor_tile(t):
+		return {"ok": false, "dir": 0}
+	var next_dir := (grid.get_tile_dir(cell) + 1) & 3
+	grid.set_tile_dir(cell, next_dir)
+	if sorters.has(cell):
+		sorters[cell]["dir"] = next_dir
+	return {"ok": true, "dir": next_dir}
 
 
 func get_total_inventory_summary() -> Dictionary:
@@ -642,6 +783,29 @@ func get_cell_summary(cell: Vector2i) -> Dictionary:
 				q.size(),
 				int(dock.get("dispatched_count", 0)),
 			]
+		WarehouseGrid.TileType.CONVEYOR:
+			title = str(get_building_cfg("conveyor").get("name", "定向传送带"))
+			var d := grid.get_tile_dir(cell)
+			var cnt := _count_conveyor_items_at(cell)
+			detail = "方向 %s · 速率 %.1f格/秒 · 在途 %d 件" % [
+				WarehouseGrid.dir_to_label(d),
+				get_conveyor_speed(WarehouseGrid.TileType.CONVEYOR),
+				cnt,
+			]
+			demolishable = true
+			refund = get_demolish_refund(cell)
+		WarehouseGrid.TileType.SORTER:
+			title = str(get_building_cfg("sorter").get("name", "自动分拣口"))
+			var sdata: Dictionary = sorters.get(cell, {})
+			var d := grid.get_tile_dir(cell)
+			var mode_lbl := get_sorter_mode_label(str(sdata.get("mode", "auto")))
+			detail = "主向 %s · 模式[%s] · 累计分流 %d 件" % [
+				WarehouseGrid.dir_to_label(d),
+				mode_lbl,
+				int(sdata.get("routed_count", 0)),
+			]
+			demolishable = true
+			refund = get_demolish_refund(cell)
 	# Append live AGV info if an AGV is currently on this cell
 	for agv in agvs:
 		if agv["grid_pos"] == cell:
@@ -654,7 +818,10 @@ func get_cell_summary(cell: Vector2i) -> Dictionary:
 			elif float(agv.get("battery", 100.0)) <= 0.01:
 				tag = "电量耗尽降速"
 			var tag_txt := " [%s]" % tag if tag != "" else ""
-			detail += " | AGV #%d 电量 %d%%%s" % [int(agv["id"]), pct, tag_txt]
+			var cargo_arr: Array = agv.get("cargo", [])
+			var cap := int(agv.get("carry_capacity", 1))
+			var cargo_txt := " 载%d/%d" % [cargo_arr.size(), cap] if cap > 1 else ""
+			detail += " | %s #%d 电量%d%%%s%s" % [str(agv.get("short_name", "AGV")), int(agv["id"]), pct, cargo_txt, tag_txt]
 			break
 
 	return {
@@ -711,7 +878,7 @@ func can_build(cell: Vector2i, building_key: String) -> Dictionary:
 	return {"ok": true, "reason": ""}
 
 
-func try_build(cell: Vector2i, building_key: String) -> Dictionary:
+func try_build(cell: Vector2i, building_key: String, dir: int = 0) -> Dictionary:
 	var check := can_build(cell, building_key)
 	if not check["ok"]:
 		return check
@@ -720,11 +887,13 @@ func try_build(cell: Vector2i, building_key: String) -> Dictionary:
 	var tile_id := int(bcfg.get("tile_id", WarehouseGrid.TileType.SHELF))
 	gold -= cost
 	_record_ledger("build_expense", -cost, "建造%s" % str(bcfg.get("name", building_key)))
-	grid.set_tile(cell, tile_id)
+	grid.set_tile(cell, tile_id, dir)
 	if tile_id == WarehouseGrid.TileType.PICK_STATION:
 		_register_pick_station(cell)
 	elif tile_id == WarehouseGrid.TileType.CHARGER:
 		_register_charger(cell)
+	elif tile_id == WarehouseGrid.TileType.SORTER:
+		_register_sorter(cell, dir, "auto")
 	_add_float_text(grid.cell_to_world(cell), "-%dG" % cost, Color(0.98, 0.75, 0.25))
 	_repath_affected_agvs()
 	_dispatch_tasks()
@@ -769,6 +938,10 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 			if agv["charger_cell"] == cell:
 				_abort_agv_task(agv)
 		chargers.erase(cell)
+	elif tile_id == WarehouseGrid.TileType.CONVEYOR or tile_id == WarehouseGrid.TileType.SORTER:
+		_remove_conveyor_items_at_cell(cell, true)
+		if tile_id == WarehouseGrid.TileType.SORTER:
+			sorters.erase(cell)
 
 	var bkey := _tile_id_to_building_key(tile_id)
 	var cost := get_building_cost(bkey)
@@ -782,14 +955,16 @@ func try_demolish(cell: Vector2i) -> Dictionary:
 	return {"ok": true, "reason": "", "refund": refund}
 
 
-func try_buy_agv() -> Dictionary:
+func try_buy_agv(type_id: String = "") -> Dictionary:
 	if game_over:
 		return {"ok": false, "reason": "本局已结束"}
-	var agv_cfg: Dictionary = config.get("agv", {})
-	var max_count := int(agv_cfg.get("max_count", 24))
+	var max_count := get_agv_max_count()
 	if agvs.size() >= max_count:
 		return {"ok": false, "reason": "AGV 数量已达上限"}
-	var cost := get_agv_cost()
+	var resolved_type := type_id if type_id != "" else get_default_agv_type()
+	var tcfg := get_agv_type_cfg(resolved_type)
+	resolved_type = str(tcfg.get("id", "standard"))
+	var cost := int(tcfg.get("cost", 100))
 	if gold < cost:
 		return {"ok": false, "reason": "金币不足（需 %dG）" % cost}
 
@@ -804,11 +979,12 @@ func try_buy_agv() -> Dictionary:
 				break
 
 	gold -= cost
-	_record_ledger("agv_expense", -cost, "购入 AGV")
-	_spawn_agv_at(spawn_cell)
-	_add_float_text(grid.cell_to_world(spawn_cell), "AGV -%dG" % cost, Color(0.38, 0.85, 0.98))
+	var short_name := str(tcfg.get("short_name", "AGV"))
+	_record_ledger("agv_expense", -cost, "购入%s" % short_name)
+	var spawned := _spawn_agv_at(spawn_cell, resolved_type)
+	_add_float_text(grid.cell_to_world(spawn_cell), "%s -%dG" % [short_name, cost], Color(0.38, 0.85, 0.98))
 	_dispatch_tasks()
-	return {"ok": true, "reason": ""}
+	return {"ok": true, "reason": "", "type": resolved_type, "cost": cost, "name": str(tcfg.get("name", short_name)), "agv_id": int(spawned["id"])}
 
 
 func step(delta: float) -> void:
@@ -822,6 +998,7 @@ func step(delta: float) -> void:
 	_update_docks(dt)
 	_prune_chargers()
 	_update_pick_stations(dt)
+	_update_conveyors(dt)
 	_update_orders(dt)
 	if game_over:
 		return
@@ -1098,6 +1275,558 @@ func _clear_pick_job_pickup_agv(order_id: int, agv_id: int) -> void:
 				job["pickup_agv_id"] = -1
 
 
+# --- M2-1: Directional Conveyor Belts & Auto-Sorters ---
+
+func _count_conveyor_items_at(cell: Vector2i) -> int:
+	var n := 0
+	for item in conveyor_items:
+		if item["cell"] == cell:
+			n += 1
+	return n
+
+
+func _find_conveyor_item_by_id(item_id: int) -> Dictionary:
+	for item in conveyor_items:
+		if int(item["id"]) == item_id:
+			return item
+	return {}
+
+
+func _find_conveyor_item_index(item_id: int) -> int:
+	for i in range(conveyor_items.size()):
+		if int(conveyor_items[i]["id"]) == item_id:
+			return i
+	return -1
+
+
+func _release_conveyor_item_reservation(item_id: int, agv_id: int) -> void:
+	var idx := _find_conveyor_item_index(item_id)
+	if idx != -1 and int(conveyor_items[idx].get("reserved_agv_id", -1)) == agv_id:
+		conveyor_items[idx]["reserved_agv_id"] = -1
+
+
+func _consume_conveyor_item(item_id: int) -> Dictionary:
+	var idx := _find_conveyor_item_index(item_id)
+	if idx == -1:
+		return {}
+	var item: Dictionary = conveyor_items[idx]
+	conveyor_items.remove_at(idx)
+	return item
+
+
+func _remove_conveyor_items_at_cell(cell: Vector2i, restore_orders: bool = true) -> void:
+	for i in range(conveyor_items.size() - 1, -1, -1):
+		var item: Dictionary = conveyor_items[i]
+		if item["cell"] != cell:
+			continue
+		var iid := int(item["id"])
+		var oid := int(item.get("order_id", -1))
+		conveyor_items.remove_at(i)
+		for agv in agvs:
+			if int(agv.get("pickup_conveyor_item_id", -1)) == iid:
+				_abort_agv_task(agv, restore_orders)
+		if restore_orders and oid != -1:
+			var oidx := _find_order_index(oid)
+			if oidx != -1:
+				orders[oidx]["state"] = "pending"
+				orders[oidx]["agv_id"] = -1
+				orders[oidx]["pick_station"] = Vector2i(-1, -1)
+				orders[oidx]["pack_progress"] = 0.0
+
+
+func _remove_conveyor_items_for_order(order_id: int) -> void:
+	for i in range(conveyor_items.size() - 1, -1, -1):
+		if int(conveyor_items[i].get("order_id", -1)) == order_id:
+			var iid := int(conveyor_items[i]["id"])
+			conveyor_items.remove_at(i)
+			for agv in agvs:
+				if int(agv.get("pickup_conveyor_item_id", -1)) == iid:
+					_abort_agv_task(agv, false)
+
+
+func _can_enter_conveyor_cell(cell: Vector2i, cell_occ: Dictionary) -> bool:
+	if not grid.is_conveyor_cell(cell):
+		return false
+	var t := grid.get_tile(cell)
+	var cap := get_building_capacity("sorter" if t == WarehouseGrid.TileType.SORTER else "conveyor")
+	var arr: Array = cell_occ.get(cell, [])
+	if arr.size() >= cap:
+		return false
+	for item_var in arr:
+		var other: Dictionary = item_var
+		if float(other.get("progress", 0.0)) < 0.45:
+			return false
+	return true
+
+
+func _spawn_conveyor_item(
+	cell: Vector2i,
+	sku: String,
+	packed: bool = false,
+	order_id: int = -1,
+	from_shelf: bool = false,
+	from_dir: int = -1
+) -> Dictionary:
+	var out_dir := grid.get_tile_dir(cell)
+	var item := {
+		"id": _next_conveyor_item_id,
+		"sku": sku,
+		"packed": packed,
+		"order_id": order_id,
+		"from_shelf": from_shelf,
+		"cell": cell,
+		"from_dir": from_dir,
+		"out_dir": out_dir,
+		"progress": 0.08,
+		"world_pos": grid.cell_to_world(cell),
+		"at_endpoint": false,
+		"reserved_agv_id": -1,
+		"last_sorter_cell": Vector2i(-1, -1),
+	}
+	_next_conveyor_item_id += 1
+	_update_conveyor_item_world_pos(item)
+	conveyor_items.append(item)
+	return item
+
+
+func _update_conveyor_item_world_pos(item: Dictionary) -> void:
+	var cell: Vector2i = item["cell"]
+	var center := grid.cell_to_world(cell)
+	var half := grid.cell_size * 0.5
+	var out_vec := Vector2(WarehouseGrid.dir_to_vec(int(item.get("out_dir", 0))))
+	var from_dir := int(item.get("from_dir", -1))
+	var entry_vec := -out_vec if from_dir < 0 else Vector2(WarehouseGrid.dir_to_vec(from_dir))
+	var entry_pos := center + entry_vec * half * 0.85
+	var exit_pos := center + out_vec * half * 0.85
+	var p := clampf(float(item.get("progress", 0.5)), 0.0, 1.0)
+	if p <= 0.5:
+		item["world_pos"] = entry_pos.lerp(center, p * 2.0)
+	else:
+		item["world_pos"] = center.lerp(exit_pos, (p - 0.5) * 2.0)
+
+
+func _has_pending_order_for_sku(sku: String) -> bool:
+	for order in orders:
+		if str(order["state"]) == "pending" and str(order["sku"]) == sku:
+			return true
+	return false
+
+
+func _trace_belt_destinations(start_cell: Vector2i, sku: String, packed: bool, max_steps: int = 28) -> Dictionary:
+	var info := {
+		"reaches_outbound": false,
+		"outbound_dist": 999,
+		"reaches_pick": false,
+		"pick_free": false,
+		"pick_dist": 999,
+		"reaches_shelf": false,
+		"shelf_dist": 999,
+		"valid_belt": false,
+	}
+	if not grid.in_bounds(start_cell):
+		return info
+	var t0 := grid.get_tile(start_cell)
+	if t0 == WarehouseGrid.TileType.OUTBOUND:
+		info["reaches_outbound"] = true
+		info["outbound_dist"] = 1
+		return info
+	if t0 == WarehouseGrid.TileType.PICK_STATION:
+		info["reaches_pick"] = true
+		info["pick_free"] = get_pick_station_free_slots(start_cell) > 0
+		info["pick_dist"] = 1
+		return info
+	if t0 == WarehouseGrid.TileType.SHELF:
+		var scap := get_building_capacity("shelf")
+		if not packed and grid.shelf_accepts_sku(start_cell, sku) and grid.get_shelf_free_slots(start_cell, scap) > 0:
+			info["reaches_shelf"] = true
+			info["shelf_dist"] = 1
+		return info
+	if not grid.is_conveyor_tile(t0):
+		return info
+
+	info["valid_belt"] = true
+	var visited: Dictionary = {start_cell: true}
+	var queue: Array = [[start_cell, 1]]
+	var scap := get_building_capacity("shelf")
+
+	while not queue.is_empty():
+		var cur_pair: Array = queue.pop_front()
+		var cur: Vector2i = cur_pair[0]
+		var dist: int = int(cur_pair[1])
+		if dist >= max_steps:
+			continue
+		var ct := grid.get_tile(cur)
+		var out_dirs: Array[int] = []
+		if ct == WarehouseGrid.TileType.CONVEYOR:
+			out_dirs.append(grid.get_tile_dir(cur))
+		elif ct == WarehouseGrid.TileType.SORTER:
+			var sd := grid.get_tile_dir(cur)
+			out_dirs = [sd, (sd + 3) & 3, (sd + 1) & 3]
+		for od in out_dirs:
+			var nxt := cur + WarehouseGrid.dir_to_vec(od)
+			if not grid.in_bounds(nxt):
+				continue
+			var nt := grid.get_tile(nxt)
+			if nt == WarehouseGrid.TileType.OUTBOUND:
+				if not info["reaches_outbound"] or dist + 1 < int(info["outbound_dist"]):
+					info["reaches_outbound"] = true
+					info["outbound_dist"] = dist + 1
+			elif nt == WarehouseGrid.TileType.PICK_STATION:
+				var pf := get_pick_station_free_slots(nxt) > 0
+				if not info["reaches_pick"] or (pf and not bool(info["pick_free"])) or (pf == bool(info["pick_free"]) and dist + 1 < int(info["pick_dist"])):
+					info["reaches_pick"] = true
+					info["pick_free"] = pf
+					info["pick_dist"] = dist + 1
+			elif nt == WarehouseGrid.TileType.SHELF:
+				if not packed and grid.shelf_accepts_sku(nxt, sku) and grid.get_shelf_free_slots(nxt, scap) > 0:
+					if not info["reaches_shelf"] or dist + 1 < int(info["shelf_dist"]):
+						info["reaches_shelf"] = true
+						info["shelf_dist"] = dist + 1
+			elif grid.is_conveyor_tile(nt) and not visited.has(nxt):
+				visited[nxt] = true
+				queue.append([nxt, dist + 1])
+
+	return info
+
+
+func _decide_sorter_direction(cell: Vector2i, item: Dictionary) -> int:
+	var sdata: Dictionary = sorters.get(cell, {})
+	var primary_dir := grid.get_tile_dir(cell)
+	var mode := str(sdata.get("mode", "auto"))
+	var from_dir := int(item.get("from_dir", -1))
+	var sku := str(item.get("sku", ""))
+	var packed := bool(item.get("packed", false))
+
+	var cand_dirs: Array[int] = [primary_dir, (primary_dir + 3) & 3, (primary_dir + 1) & 3]
+	var chosen := primary_dir
+
+	# Mode 1: Specific SKU side-diversion filter
+	if mode != "" and mode != "auto":
+		var side_dirs: Array[int] = [(primary_dir + 3) & 3, (primary_dir + 1) & 3]
+		if sku == mode:
+			for sd in side_dirs:
+				if sd == from_dir:
+					continue
+				var nxt := cell + WarehouseGrid.dir_to_vec(sd)
+				if not grid.in_bounds(nxt):
+					continue
+				var nt := grid.get_tile(nxt)
+				if grid.is_conveyor_tile(nt) or nt == WarehouseGrid.TileType.PICK_STATION or nt == WarehouseGrid.TileType.OUTBOUND or nt == WarehouseGrid.TileType.SHELF:
+					chosen = sd
+					break
+		else:
+			chosen = primary_dir
+	else:
+		# Mode 2: Smart automatic routing toward Outbound (for packed) or Pick Station / Shelf (for raw SKU)
+		var want_pick := (not packed) and _has_pending_order_for_sku(sku)
+		var best_score := -999999.0
+		for d in cand_dirs:
+			if d == from_dir:
+				continue
+			var nxt := cell + WarehouseGrid.dir_to_vec(d)
+			if not grid.in_bounds(nxt):
+				continue
+			var trace := _trace_belt_destinations(nxt, sku, packed)
+			var sc := -500.0
+			if packed:
+				if bool(trace["reaches_outbound"]):
+					sc = 1000.0 - float(int(trace["outbound_dist"])) * 4.0
+				elif bool(trace["valid_belt"]):
+					sc = 100.0 + (10.0 if d == primary_dir else 0.0)
+			else:
+				if want_pick and bool(trace["reaches_pick"]) and bool(trace["pick_free"]):
+					sc = 950.0 - float(int(trace["pick_dist"])) * 4.0
+				elif bool(trace["reaches_shelf"]):
+					sc = 720.0 - float(int(trace["shelf_dist"])) * 3.0
+				elif bool(trace["reaches_pick"]):
+					sc = 540.0 - float(int(trace["pick_dist"])) * 3.0
+				elif bool(trace["valid_belt"]):
+					sc = 120.0 + (10.0 if d == primary_dir else 0.0)
+			if sc > best_score:
+				best_score = sc
+				chosen = d
+
+	if item.get("last_sorter_cell", Vector2i(-1, -1)) != cell:
+		item["last_sorter_cell"] = cell
+		if sorters.has(cell):
+			sorters[cell]["routed_count"] = int(sorters[cell].get("routed_count", 0)) + 1
+			sorters[cell]["last_out_dir"] = chosen
+		sorter_routed_total += 1
+	return chosen
+
+
+func _complete_order_from_conveyor(item: Dictionary, ob_cell: Vector2i) -> void:
+	var oid := int(item.get("order_id", -1))
+	var oidx := _find_order_index(oid)
+	if oidx == -1:
+		return
+	var order: Dictionary = orders[oidx]
+	var econ_cfg: Dictionary = config.get("economy", {})
+	var reward := int(order["reward"])
+	if bool(order.get("from_shelf", false)):
+		reward += int(econ_cfg.get("shelf_bonus", 12))
+	reward += int(econ_cfg.get("pick_station_bonus", 10))
+
+	gold += reward
+	total_earned += reward
+	completed_orders += 1
+	conveyor_delivered_total += 1
+	completed_order_times.append(elapsed_time)
+	_record_ledger("order_income", reward, "传送带交付 #%d" % oid)
+	if outbound_docks.has(ob_cell):
+		outbound_docks[ob_cell]["dispatched_count"] = int(outbound_docks[ob_cell]["dispatched_count"]) + 1
+	orders.remove_at(oidx)
+	events.append("deliver")
+	_add_float_text(grid.cell_to_world(ob_cell), "+%dG" % reward, Color(0.28, 0.96, 0.68))
+
+
+func _ingest_conveyor_item_to_pick(item: Dictionary, ps_cell: Vector2i) -> bool:
+	if not pick_stations.has(ps_cell):
+		return false
+	if get_pick_station_free_slots(ps_cell) <= 0:
+		return false
+	var sku := str(item.get("sku", ""))
+	# Pick the most urgent pending order matching this SKU
+	var best_oidx := -1
+	var best_tleft := 999999.0
+	for i in range(orders.size()):
+		var o: Dictionary = orders[i]
+		if str(o["state"]) == "pending" and str(o["sku"]) == sku:
+			var tl := float(o.get("time_left", 99.0))
+			if tl < best_tleft:
+				best_tleft = tl
+				best_oidx = i
+	if best_oidx == -1:
+		return false
+	var order: Dictionary = orders[best_oidx]
+	var oid := int(order["id"])
+	var st: Dictionary = pick_stations[ps_cell]
+	st["jobs"].append({
+		"order_id": oid,
+		"sku": sku,
+		"progress": 0.0,
+		"status": "packing",
+		"pickup_agv_id": -1,
+	})
+	order["state"] = "packing"
+	order["agv_id"] = -1
+	order["from_shelf"] = bool(item.get("from_shelf", false))
+	order["pick_station"] = ps_cell
+	order["pack_progress"] = 0.0
+	conveyor_routed_to_pick_total += 1
+	return true
+
+
+func _update_conveyors(dt: float) -> void:
+	conveyor_phase = fmod(conveyor_phase + dt * get_conveyor_speed(), 1.0)
+
+	# Build O(1) cell occupancy map for all conveyor items
+	var cell_occ: Dictionary = {}
+	for item in conveyor_items:
+		var c: Vector2i = item["cell"]
+		if not cell_occ.has(c):
+			cell_occ[c] = []
+		cell_occ[c].append(item)
+
+	# 1. Inbound Dock -> Adjacent Conveyor/Sorter auto-feed
+	for ib_cell_var in inbound_docks.keys():
+		var ib_cell: Vector2i = ib_cell_var
+		var dock: Dictionary = inbound_docks[ib_cell]
+		dock["belt_feed_cd"] = maxf(0.0, float(dock.get("belt_feed_cd", 0.0)) - dt)
+		if float(dock["belt_feed_cd"]) > 0.0:
+			continue
+		var stock: Array = dock["stock"]
+		if stock.is_empty():
+			continue
+		# Find an adjacent conveyor/sorter pointing away from this dock with free entry space
+		var feed_dir := -1
+		var feed_cell := Vector2i(-1, -1)
+		for d in range(4):
+			var nxt := ib_cell + WarehouseGrid.dir_to_vec(d)
+			if not grid.is_conveyor_cell(nxt):
+				continue
+			var nd := grid.get_tile_dir(nxt)
+			if nd == ((d + 2) & 3):
+				continue # Points directly back into inbound dock
+			if _can_enter_conveyor_cell(nxt, cell_occ):
+				feed_dir = d
+				feed_cell = nxt
+				break
+		if feed_cell != Vector2i(-1, -1):
+			# Choose an unreserved SKU (prefer pending order demand)
+			var chosen_sku := ""
+			for s in stock:
+				var sid := str(s)
+				if _inbound_available_sku_count(ib_cell, sid) > 0:
+					if _has_pending_order_for_sku(sid):
+						chosen_sku = sid
+						break
+					elif chosen_sku == "":
+						chosen_sku = sid
+			if chosen_sku != "":
+				var sidx := stock.find(chosen_sku)
+				if sidx != -1:
+					stock.remove_at(sidx)
+					var spawned := _spawn_conveyor_item(feed_cell, chosen_sku, false, -1, false, (feed_dir + 2) & 3)
+					if not cell_occ.has(feed_cell):
+						cell_occ[feed_cell] = []
+					cell_occ[feed_cell].append(spawned)
+					dock["belt_feed_cd"] = 0.85
+
+	# 2. Pick Station -> Adjacent Conveyor/Sorter auto-discharge for packed parcels
+	for ps_cell_var in pick_stations.keys():
+		var ps_cell: Vector2i = ps_cell_var
+		var st: Dictionary = pick_stations[ps_cell]
+		var jobs: Array = st["jobs"]
+		for j_idx in range(jobs.size() - 1, -1, -1):
+			var job: Dictionary = jobs[j_idx]
+			if str(job.get("status", "")) != "packed" or int(job.get("pickup_agv_id", -1)) != -1:
+				continue
+			var out_dir := -1
+			var out_cell := Vector2i(-1, -1)
+			for d in range(4):
+				var nxt := ps_cell + WarehouseGrid.dir_to_vec(d)
+				if not grid.is_conveyor_cell(nxt):
+					continue
+				if grid.get_tile_dir(nxt) == ((d + 2) & 3):
+					continue
+				if _can_enter_conveyor_cell(nxt, cell_occ):
+					out_dir = d
+					out_cell = nxt
+					break
+			if out_cell != Vector2i(-1, -1):
+				var oid := int(job["order_id"])
+				var oidx := _find_order_index(oid)
+				var from_sh := bool(orders[oidx].get("from_shelf", false)) if oidx != -1 else false
+				jobs.remove_at(j_idx)
+				if oidx != -1:
+					orders[oidx]["state"] = "on_conveyor"
+					orders[oidx]["agv_id"] = -1
+				var spawned := _spawn_conveyor_item(out_cell, str(job["sku"]), true, oid, from_sh, (out_dir + 2) & 3)
+				if not cell_occ.has(out_cell):
+					cell_occ[out_cell] = []
+				cell_occ[out_cell].append(spawned)
+				break
+
+	# 3. Advance all items along conveyors & sorters
+	var shelf_cap := get_building_capacity("shelf")
+	var to_remove: Array[int] = []
+
+	for i in range(conveyor_items.size()):
+		var item: Dictionary = conveyor_items[i]
+		var cell: Vector2i = item["cell"]
+		var ct := grid.get_tile(cell)
+		if not grid.is_conveyor_tile(ct):
+			to_remove.append(i)
+			continue
+
+		var speed := get_conveyor_speed(ct)
+		var out_dir := grid.get_tile_dir(cell)
+		if ct == WarehouseGrid.TileType.SORTER:
+			if float(item["progress"]) >= 0.45:
+				out_dir = _decide_sorter_direction(cell, item)
+				item["out_dir"] = out_dir
+			else:
+				item["out_dir"] = out_dir
+		else:
+			item["out_dir"] = out_dir
+
+		var next_cell := cell + WarehouseGrid.dir_to_vec(out_dir)
+		var nt := grid.get_tile(next_cell) if grid.in_bounds(next_cell) else -1
+		var packed := bool(item.get("packed", false))
+		var sku := str(item.get("sku", ""))
+		var next_prog := float(item["progress"]) + speed * dt
+
+		if nt == WarehouseGrid.TileType.OUTBOUND and packed:
+			if next_prog >= 0.92:
+				var res_agv := int(item.get("reserved_agv_id", -1))
+				if res_agv != -1:
+					var ra := _find_agv_by_id(res_agv)
+					if not ra.is_empty():
+						_abort_agv_task(ra, false)
+				_complete_order_from_conveyor(item, next_cell)
+				to_remove.append(i)
+				continue
+			item["progress"] = next_prog
+			item["at_endpoint"] = false
+		elif nt == WarehouseGrid.TileType.PICK_STATION and not packed:
+			if _has_pending_order_for_sku(sku) and get_pick_station_free_slots(next_cell) > 0:
+				if next_prog >= 0.92:
+					var res_agv := int(item.get("reserved_agv_id", -1))
+					if res_agv != -1:
+						var ra := _find_agv_by_id(res_agv)
+						if not ra.is_empty():
+							_abort_agv_task(ra, true)
+					if _ingest_conveyor_item_to_pick(item, next_cell):
+						to_remove.append(i)
+						continue
+				item["progress"] = minf(next_prog, 0.90)
+				item["at_endpoint"] = false
+			else:
+				item["progress"] = minf(next_prog, 0.85)
+				item["at_endpoint"] = float(item["progress"]) >= 0.82
+		elif nt == WarehouseGrid.TileType.SHELF and not packed:
+			if grid.shelf_accepts_sku(next_cell, sku) and grid.get_shelf_free_slots(next_cell, shelf_cap) > 0:
+				if next_prog >= 0.92:
+					var res_agv := int(item.get("reserved_agv_id", -1))
+					if res_agv != -1:
+						var ra := _find_agv_by_id(res_agv)
+						if not ra.is_empty():
+							_abort_agv_task(ra, true)
+					if grid.add_shelf_item(next_cell, sku, shelf_cap):
+						conveyor_restocked_total += 1
+						restocked_total += 1
+						to_remove.append(i)
+						continue
+				item["progress"] = minf(next_prog, 0.90)
+				item["at_endpoint"] = false
+			else:
+				item["progress"] = minf(next_prog, 0.85)
+				item["at_endpoint"] = float(item["progress"]) >= 0.82
+		elif grid.is_conveyor_tile(nt):
+			if next_prog >= 1.0:
+				if _can_enter_conveyor_cell(next_cell, cell_occ):
+					# Transfer to next conveyor/sorter cell
+					if cell_occ.has(cell):
+						cell_occ[cell].erase(item)
+					item["cell"] = next_cell
+					item["from_dir"] = (out_dir + 2) & 3
+					item["out_dir"] = grid.get_tile_dir(next_cell)
+					item["progress"] = minf(next_prog - 1.0, 0.35)
+					item["at_endpoint"] = false
+					if not cell_occ.has(next_cell):
+						cell_occ[next_cell] = []
+					cell_occ[next_cell].append(item)
+					conveyor_moved_cells_total += 1
+				else:
+					item["progress"] = 0.90
+					item["at_endpoint"] = false
+			else:
+				# Prevent overtaking another item ahead on the same cell
+				var blocked_ahead := false
+				for other_var in cell_occ.get(cell, []):
+					var other: Dictionary = other_var
+					if int(other["id"]) == int(item["id"]):
+						continue
+					var op := float(other["progress"])
+					if op > float(item["progress"]) and op - next_prog < 0.42:
+						blocked_ahead = true
+						break
+				item["progress"] = float(item["progress"]) if blocked_ahead else next_prog
+				item["at_endpoint"] = false
+		else:
+			# Belt terminates into open floor / non-compatible tile -> hold at endpoint for AGV pickup!
+			item["progress"] = minf(next_prog, 0.85)
+			item["at_endpoint"] = float(item["progress"]) >= 0.82
+
+		_update_conveyor_item_world_pos(item)
+
+	for r_i in range(to_remove.size() - 1, -1, -1):
+		var rem_idx: int = to_remove[r_i]
+		if rem_idx >= 0 and rem_idx < conveyor_items.size():
+			conveyor_items.remove_at(rem_idx)
+
+
 # --- Orders ---
 
 func _update_orders(dt: float) -> void:
@@ -1155,6 +1884,7 @@ func _handle_order_timeout(order_id: int, penalty: int) -> void:
 		return
 	orders.remove_at(idx)
 	_remove_pick_station_job(order_id)
+	_remove_conveyor_items_for_order(order_id)
 
 	timeouts += 1
 	gold -= penalty
@@ -1168,8 +1898,18 @@ func _handle_order_timeout(order_id: int, penalty: int) -> void:
 	_add_float_text(fx_pos, "-%dG" % penalty, Color(0.96, 0.32, 0.36))
 
 	for agv in agvs:
+		var batch_oids: Array = agv.get("batch_order_ids", [])
 		if int(agv["order_id"]) == order_id:
-			_abort_agv_task(agv, false)
+			if batch_oids.size() > 0:
+				# Promote next order in heavy AGV batch instead of aborting entire batch
+				agv["order_id"] = int(batch_oids[0])
+				batch_oids.remove_at(0)
+				_remove_agv_cargo_for_order(agv, order_id)
+			else:
+				_abort_agv_task(agv, false)
+		elif batch_oids.has(order_id):
+			batch_oids.erase(order_id)
+			_remove_agv_cargo_for_order(agv, order_id)
 
 	_check_fail_conditions()
 
@@ -1232,20 +1972,33 @@ func _compute_order_urgency(order: Dictionary, sched_cfg: Dictionary) -> Diction
 	return {"score": score, "ratio": ratio, "urgent": is_urgent}
 
 
+func _remove_agv_cargo_for_order(agv: Dictionary, order_id: int) -> void:
+	var cargo: Array = agv.get("cargo", [])
+	for i in range(cargo.size() - 1, -1, -1):
+		if int(cargo[i].get("order_id", -1)) == order_id:
+			cargo.remove_at(i)
+	if cargo.is_empty():
+		agv["carrying_sku"] = ""
+		agv["carrying_packed"] = false
+	else:
+		agv["carrying_sku"] = str(cargo[0].get("sku", ""))
+		agv["carrying_packed"] = bool(cargo[0].get("packed", false))
+
+
 func _dispatch_tasks() -> void:
 	var sched_cfg := get_scheduler_cfg()
 	var dist_w := float(sched_cfg.get("distance_weight", 1.0))
 	var packed_bonus := float(sched_cfg.get("packed_priority_bonus", 18.0))
 	var restock_base := float(sched_cfg.get("restock_base_priority", 6.0))
-	var low_bat_th := get_low_battery_threshold()
 
-	# Step 0 (M1-5): Auto-dispatch low-battery idle AGVs to nearest free charger
+	# Step 0 (M1-5 + M2-2): Auto-dispatch low-battery idle AGVs using each robot type's threshold
 	var available_agv_indices: Array[int] = []
 	for i in range(agvs.size()):
 		var agv: Dictionary = agvs[i]
 		if str(agv["state"]) != "idle":
 			continue
 		var bat := float(agv.get("battery", 100.0))
+		var low_bat_th := get_low_battery_threshold(str(agv.get("type", "standard")))
 		if bat <= low_bat_th:
 			var ch_info := _find_best_free_charger(agv["grid_pos"])
 			var c_cell: Vector2i = ch_info["cell"]
@@ -1268,7 +2021,7 @@ func _dispatch_tasks() -> void:
 			else:
 				if bat <= 0.01 and float(agv.get("no_charger_alert_cooldown", 0.0)) <= 0.0:
 					agv["no_charger_alert_cooldown"] = 8.0
-					alerts.append("告警：仓库缺少充电桩，AGV #%d 电量耗尽！" % int(agv["id"]))
+					alerts.append("告警：仓库缺少充电桩，%s #%d 电量耗尽！" % [str(agv.get("short_name", "AGV")), int(agv["id"])])
 					events.append("low_battery")
 		available_agv_indices.append(i)
 
@@ -1280,7 +2033,7 @@ func _dispatch_tasks() -> void:
 	var stock_ratio := float(inv_summary["stock"]) / maxf(1.0, float(inv_summary["capacity"]))
 	var low_stock_bonus := (1.0 - stock_ratio) * 14.0
 
-	# Step 1 (M1-4): Global utility matching over (idle AGV, task) pairs balancing distance & urgency
+	# Step 1 (M1-4 + M2-1 + M2-2): Global utility matching over (idle AGV, task) pairs
 	var guard := 0
 	while available_agv_indices.size() > 0 and guard < 64:
 		guard += 1
@@ -1291,38 +2044,86 @@ func _dispatch_tasks() -> void:
 			var agv_idx := available_agv_indices[idx_pos]
 			var agv: Dictionary = agvs[agv_idx]
 			var from_cell: Vector2i = agv["grid_pos"]
+			var agv_cap := maxi(1, int(agv.get("carry_capacity", 1)))
+			var tcfg := get_agv_type_cfg(str(agv.get("type", "standard")))
+			var is_fast := float(tcfg.get("speed_cells_per_sec", 3.4)) >= 4.5
 
-			# Candidate Type A: Deliver already-packed parcels from Pick Station -> Outbound Dock
+			# Candidate Type A: Deliver already-packed parcels from Pick Station -> Outbound Dock (supports Heavy multi-slot batch!)
 			for ps_cell_var in pick_stations.keys():
 				var ps_cell: Vector2i = ps_cell_var
 				var st: Dictionary = pick_stations[ps_cell]
+				var ready_jobs: Array[Dictionary] = []
 				for job in st["jobs"]:
 					if str(job["status"]) != "packed" or int(job["pickup_agv_id"]) != -1:
 						continue
 					var oidx := _find_order_index(int(job["order_id"]))
-					if oidx == -1:
-						continue
-					var p := grid.find_path(from_cell, ps_cell)
-					if p.is_empty():
-						continue
-					var order: Dictionary = orders[oidx]
-					var urg := _compute_order_urgency(order, sched_cfg)
-					var utility := 46.0 + packed_bonus + float(urg["score"]) - float(p.size()) * dist_w
-					if utility > best_utility:
-						best_utility = utility
-						best_choice = {
-							"kind": "order_to_outbound",
-							"agv_idx": agv_idx,
-							"idx_pos": idx_pos,
-							"ps_cell": ps_cell,
-							"job": job,
-							"order": order,
-							"path": p,
-							"urgent": bool(urg["urgent"]),
-							"urgency_score": float(urg["score"]),
-						}
+					if oidx != -1:
+						ready_jobs.append({"job": job, "order": orders[oidx]})
+				if ready_jobs.is_empty():
+					continue
+				var p := grid.find_path(from_cell, ps_cell)
+				if p.is_empty():
+					continue
+				# Sort ready jobs by urgency (most urgent first)
+				ready_jobs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+					return float(a["order"]["time_left"]) < float(b["order"]["time_left"])
+				)
+				var take_n := mini(agv_cap, ready_jobs.size())
+				var lead_order: Dictionary = ready_jobs[0]["order"]
+				var urg := _compute_order_urgency(lead_order, sched_cfg)
+				var batch_bonus := float(take_n - 1) * 16.0
+				var speed_bonus := 6.0 if (is_fast and (bool(urg["urgent"]) or p.size() > 8)) else 0.0
+				var utility := 46.0 + packed_bonus + float(urg["score"]) + batch_bonus + speed_bonus - float(p.size()) * dist_w
+				if utility > best_utility:
+					best_utility = utility
+					var chosen_jobs: Array = []
+					for k in range(take_n):
+						chosen_jobs.append(ready_jobs[k])
+					best_choice = {
+						"kind": "order_to_outbound",
+						"agv_idx": agv_idx,
+						"idx_pos": idx_pos,
+						"ps_cell": ps_cell,
+						"ready_batch": chosen_jobs,
+						"path": p,
+						"urgent": bool(urg["urgent"]),
+						"urgency_score": float(urg["score"]),
+					}
 
-			# Candidate Type B: Pending orders (Shelf or Inbound fallback -> Pick Station)
+			# Candidate Type A2 (M2-1 Synergy): Packed parcel waiting at conveyor endpoint -> AGV delivers to Outbound
+			for c_item in conveyor_items:
+				if not bool(c_item.get("packed", false)):
+					continue
+				if not bool(c_item.get("at_endpoint", false)):
+					continue
+				if int(c_item.get("reserved_agv_id", -1)) != -1:
+					continue
+				var oid := int(c_item.get("order_id", -1))
+				var oidx := _find_order_index(oid)
+				if oidx == -1:
+					continue
+				var c_cell: Vector2i = c_item["cell"]
+				var p := grid.find_path(from_cell, c_cell)
+				if p.is_empty():
+					continue
+				var order: Dictionary = orders[oidx]
+				var urg := _compute_order_urgency(order, sched_cfg)
+				var speed_bonus := 6.0 if (is_fast and bool(urg["urgent"])) else 0.0
+				var utility := 50.0 + packed_bonus + float(urg["score"]) + speed_bonus - float(p.size()) * dist_w
+				if utility > best_utility:
+					best_utility = utility
+					best_choice = {
+						"kind": "conveyor_to_outbound",
+						"agv_idx": agv_idx,
+						"idx_pos": idx_pos,
+						"item": c_item,
+						"order": order,
+						"path": p,
+						"urgent": bool(urg["urgent"]),
+						"urgency_score": float(urg["score"]),
+					}
+
+			# Candidate Type B: Pending orders (Conveyor endpoint / Shelf / Inbound -> Pick Station)
 			for order in orders:
 				if str(order["state"]) != "pending":
 					continue
@@ -1336,9 +2137,11 @@ func _dispatch_tasks() -> void:
 					continue
 				var urg := _compute_order_urgency(order, sched_cfg)
 				var from_shelf: bool = pickup_info["shelf"] != Vector2i(-1, -1)
+				var from_conv: bool = int(pickup_info.get("conveyor_item_id", -1)) != -1
 				var travel_cost := float(p.size() + int(ps_info["score"])) * dist_w
-				var shelf_pref := 4.5 if from_shelf else 0.0
-				var utility := 40.0 + float(urg["score"]) + shelf_pref - travel_cost
+				var source_pref := 6.5 if from_conv else (4.5 if from_shelf else 0.0)
+				var speed_bonus := 8.0 if (is_fast and (bool(urg["urgent"]) or travel_cost > 10.0)) else 0.0
+				var utility := 40.0 + float(urg["score"]) + source_pref + speed_bonus - travel_cost
 				if utility > best_utility:
 					best_utility = utility
 					best_choice = {
@@ -1350,17 +2153,21 @@ func _dispatch_tasks() -> void:
 						"path": p,
 						"shelf": pickup_info["shelf"],
 						"inbound": pickup_info["inbound"],
+						"conveyor_item_id": int(pickup_info.get("conveyor_item_id", -1)),
 						"target": pickup_info["target"],
 						"ps_cell": ps_info["cell"],
 						"urgent": bool(urg["urgent"]),
 						"urgency_score": float(urg["score"]),
 					}
 
-			# Candidate Type C: Restock shelves from Inbound Dock buffers
-			var plan := _find_restock_plan(from_cell, shelf_cap)
+			# Candidate Type C: Restock shelves from Conveyor endpoint or Inbound Dock buffers (supports Heavy multi-slot!)
+			var plan := _find_restock_plan(from_cell, shelf_cap, agv_cap)
 			if not plan.is_empty():
 				var r_score := float(plan.get("score", 10))
-				var utility := restock_base + low_stock_bonus - r_score * dist_w
+				var batch_n := int(plan.get("batch_skus", [plan.get("sku", "")]).size())
+				var batch_bonus := float(batch_n - 1) * 14.0
+				var conv_bonus := 7.0 if bool(plan.get("from_conveyor", false)) else 0.0
+				var utility := restock_base + low_stock_bonus + batch_bonus + conv_bonus - r_score * dist_w
 				if utility > best_utility:
 					best_utility = utility
 					best_choice = {
@@ -1382,34 +2189,71 @@ func _dispatch_tasks() -> void:
 
 		if kind == "order_to_outbound":
 			var ps_cell: Vector2i = best_choice["ps_cell"]
-			var job: Dictionary = best_choice["job"]
-			var order: Dictionary = best_choice["order"]
+			var ready_batch: Array = best_choice["ready_batch"]
 			var p: Array[Vector2i] = best_choice["path"]
-			job["pickup_agv_id"] = int(chosen["id"])
-			order["state"] = "delivering"
-			order["agv_id"] = int(chosen["id"])
+			var lead_order: Dictionary = ready_batch[0]["order"]
+			var extra_oids: Array = []
+			for k in range(ready_batch.size()):
+				var j: Dictionary = ready_batch[k]["job"]
+				var o: Dictionary = ready_batch[k]["order"]
+				j["pickup_agv_id"] = int(chosen["id"])
+				o["state"] = "delivering"
+				o["agv_id"] = int(chosen["id"])
+				if k > 0:
+					extra_oids.append(int(o["id"]))
 			chosen["state"] = "to_pickup"
 			chosen["task_type"] = "order_to_outbound"
 			chosen["is_restock"] = false
-			chosen["order_id"] = int(order["id"])
+			chosen["order_id"] = int(lead_order["id"])
+			chosen["batch_order_ids"] = extra_oids
 			chosen["pick_station"] = ps_cell
 			chosen["pickup_shelf"] = Vector2i(-1, -1)
+			chosen["pickup_conveyor_item_id"] = -1
 			chosen["dock_cell"] = Vector2i(-1, -1)
 			chosen["target_cell"] = ps_cell
 			chosen["path"] = p
 			chosen["path_index"] = 1 if p.size() > 1 else 0
-			chosen["dispatch_tag"] = "急发运" if bool(best_choice["urgent"]) else "发运"
+			chosen["dispatch_tag"] = ("批量发运×%d" % ready_batch.size()) if ready_batch.size() > 1 else ("急发运" if bool(best_choice["urgent"]) else "发运")
 			chosen["priority"] = 240.0 + float(best_choice["urgency_score"])
+			assigned = true
+		elif kind == "conveyor_to_outbound":
+			var c_item: Dictionary = best_choice["item"]
+			var order: Dictionary = best_choice["order"]
+			var p: Array[Vector2i] = best_choice["path"]
+			c_item["reserved_agv_id"] = int(chosen["id"])
+			order["state"] = "delivering"
+			order["agv_id"] = int(chosen["id"])
+			chosen["state"] = "to_pickup"
+			chosen["task_type"] = "conveyor_to_outbound"
+			chosen["is_restock"] = false
+			chosen["order_id"] = int(order["id"])
+			chosen["batch_order_ids"] = []
+			chosen["pickup_conveyor_item_id"] = int(c_item["id"])
+			chosen["pick_station"] = Vector2i(-1, -1)
+			chosen["pickup_shelf"] = Vector2i(-1, -1)
+			chosen["dock_cell"] = Vector2i(-1, -1)
+			chosen["target_cell"] = c_item["cell"]
+			chosen["path"] = p
+			chosen["path_index"] = 1 if p.size() > 1 else 0
+			chosen["dispatch_tag"] = "带端发运"
+			chosen["priority"] = 245.0 + float(best_choice["urgency_score"])
 			assigned = true
 		elif kind == "order_to_pick":
 			var order: Dictionary = best_choice["order"]
 			var sku := str(best_choice["sku"])
 			var best_shelf: Vector2i = best_choice["shelf"]
 			var best_ib: Vector2i = best_choice["inbound"]
+			var conv_iid := int(best_choice.get("conveyor_item_id", -1))
 			var best_ps: Vector2i = best_choice["ps_cell"]
 			var best_path: Array[Vector2i] = best_choice["path"]
 			var ok_res := true
-			if best_shelf != Vector2i(-1, -1):
+			if conv_iid != -1:
+				var ci := _find_conveyor_item_by_id(conv_iid)
+				if ci.is_empty() or int(ci.get("reserved_agv_id", -1)) != -1:
+					ok_res = false
+				else:
+					ci["reserved_agv_id"] = int(chosen["id"])
+			elif best_shelf != Vector2i(-1, -1):
 				ok_res = grid.reserve_shelf_out(best_shelf, sku)
 			elif best_ib != Vector2i(-1, -1):
 				ok_res = _reserve_inbound_out(best_ib, sku)
@@ -1423,39 +2267,75 @@ func _dispatch_tasks() -> void:
 				chosen["task_type"] = "order_to_pick"
 				chosen["is_restock"] = false
 				chosen["order_id"] = int(order["id"])
+				chosen["batch_order_ids"] = []
 				chosen["pickup_shelf"] = best_shelf
+				chosen["pickup_conveyor_item_id"] = conv_iid
 				chosen["dock_cell"] = best_ib
 				chosen["pick_station"] = best_ps
 				chosen["target_cell"] = best_choice["target"]
 				chosen["path"] = best_path
 				chosen["path_index"] = 1 if best_path.size() > 1 else 0
-				chosen["dispatch_tag"] = "急单" if bool(best_choice["urgent"]) else "近距"
+				chosen["dispatch_tag"] = "带端取货" if conv_iid != -1 else ("急单" if bool(best_choice["urgent"]) else "近距")
 				chosen["priority"] = 210.0 + float(best_choice["urgency_score"])
 				assigned = true
 		elif kind == "restock":
 			var plan: Dictionary = best_choice["plan"]
-			var ib_cell: Vector2i = plan["inbound"]
 			var shelf_cell: Vector2i = plan["shelf"]
-			var sku: String = str(plan["sku"])
-			var ib_path: Array[Vector2i] = plan["path"]
-			if _reserve_inbound_out(ib_cell, sku):
-				if grid.reserve_shelf_in(shelf_cell, shelf_cap):
-					chosen["state"] = "to_pickup"
-					chosen["task_type"] = "restock"
-					chosen["is_restock"] = true
-					chosen["order_id"] = -1
-					chosen["restock_sku"] = sku
-					chosen["pickup_shelf"] = shelf_cell
-					chosen["pick_station"] = Vector2i(-1, -1)
-					chosen["dock_cell"] = ib_cell
-					chosen["target_cell"] = ib_cell
-					chosen["path"] = ib_path
-					chosen["path_index"] = 1 if ib_path.size() > 1 else 0
-					chosen["dispatch_tag"] = "补货"
-					chosen["priority"] = 120.0
-					assigned = true
-				else:
-					_release_inbound_out(ib_cell, sku)
+			var r_path: Array[Vector2i] = plan["path"]
+			if bool(plan.get("from_conveyor", false)):
+				var conv_iid := int(plan["conveyor_item_id"])
+				var sku := str(plan["sku"])
+				var ci := _find_conveyor_item_by_id(conv_iid)
+				if not ci.is_empty() and int(ci.get("reserved_agv_id", -1)) == -1:
+					if grid.reserve_shelf_in(shelf_cell, shelf_cap, 1):
+						ci["reserved_agv_id"] = int(chosen["id"])
+						chosen["state"] = "to_pickup"
+						chosen["task_type"] = "restock"
+						chosen["is_restock"] = true
+						chosen["restock_from_conveyor"] = true
+						chosen["pickup_conveyor_item_id"] = conv_iid
+						chosen["order_id"] = -1
+						chosen["restock_sku"] = sku
+						chosen["batch_restock_skus"] = [sku]
+						chosen["pickup_shelf"] = shelf_cell
+						chosen["pick_station"] = Vector2i(-1, -1)
+						chosen["dock_cell"] = Vector2i(-1, -1)
+						chosen["target_cell"] = ci["cell"]
+						chosen["path"] = r_path
+						chosen["path_index"] = 1 if r_path.size() > 1 else 0
+						chosen["dispatch_tag"] = "带端补货"
+						chosen["priority"] = 128.0
+						assigned = true
+			else:
+				var ib_cell: Vector2i = plan["inbound"]
+				var batch_skus: Array = plan.get("batch_skus", [str(plan["sku"])])
+				var reserved_skus: Array[String] = []
+				for bs in batch_skus:
+					var bsid := str(bs)
+					if _reserve_inbound_out(ib_cell, bsid):
+						reserved_skus.append(bsid)
+				if not reserved_skus.is_empty():
+					if grid.reserve_shelf_in(shelf_cell, shelf_cap, reserved_skus.size()):
+						chosen["state"] = "to_pickup"
+						chosen["task_type"] = "restock"
+						chosen["is_restock"] = true
+						chosen["restock_from_conveyor"] = false
+						chosen["pickup_conveyor_item_id"] = -1
+						chosen["order_id"] = -1
+						chosen["restock_sku"] = reserved_skus[0]
+						chosen["batch_restock_skus"] = reserved_skus
+						chosen["pickup_shelf"] = shelf_cell
+						chosen["pick_station"] = Vector2i(-1, -1)
+						chosen["dock_cell"] = ib_cell
+						chosen["target_cell"] = ib_cell
+						chosen["path"] = r_path
+						chosen["path_index"] = 1 if r_path.size() > 1 else 0
+						chosen["dispatch_tag"] = ("批量补货×%d" % reserved_skus.size()) if reserved_skus.size() > 1 else "补货"
+						chosen["priority"] = 120.0 + float(reserved_skus.size() - 1) * 10.0
+						assigned = true
+					else:
+						for bsid in reserved_skus:
+							_release_inbound_out(ib_cell, bsid)
 
 		available_agv_indices.remove_at(int(best_choice["idx_pos"]))
 		if assigned:
@@ -1512,9 +2392,26 @@ func _find_pickup_for_sku(from_cell: Vector2i, sku: String) -> Dictionary:
 	var best_path: Array[Vector2i] = []
 	var best_shelf := Vector2i(-1, -1)
 	var best_ib := Vector2i(-1, -1)
+	var best_conv_id := -1
 	var best_target := Vector2i(-1, -1)
 
-	# 1. Check stocked shelves with unreserved matching SKU
+	# 1. Check unpacked conveyor endpoint items matching SKU (M2-1 AGV-Conveyor synergy)
+	for c_item in conveyor_items:
+		if bool(c_item.get("packed", false)) or not bool(c_item.get("at_endpoint", false)):
+			continue
+		if int(c_item.get("reserved_agv_id", -1)) != -1:
+			continue
+		if str(c_item.get("sku", "")) != sku:
+			continue
+		var c_cell: Vector2i = c_item["cell"]
+		var p := grid.find_path(from_cell, c_cell)
+		if p.size() > 0 and (best_path.is_empty() or p.size() < best_path.size()):
+			best_path = p
+			best_conv_id = int(c_item["id"])
+			best_shelf = Vector2i(-1, -1)
+			best_target = c_cell
+
+	# 2. Check stocked shelves with unreserved matching SKU
 	for shelf_cell_var in grid.shelf_stock.keys():
 		var shelf_cell: Vector2i = shelf_cell_var
 		if grid.get_shelf_available_sku_count(shelf_cell, sku) <= 0:
@@ -1525,12 +2422,19 @@ func _find_pickup_for_sku(from_cell: Vector2i, sku: String) -> Dictionary:
 			if p.size() > 0 and (best_path.is_empty() or p.size() < best_path.size()):
 				best_path = p
 				best_shelf = shelf_cell
+				best_conv_id = -1
 				best_target = adj
 
 	if not best_path.is_empty():
-		return {"path": best_path, "shelf": best_shelf, "inbound": Vector2i(-1, -1), "target": best_target}
+		return {
+			"path": best_path,
+			"shelf": best_shelf,
+			"inbound": Vector2i(-1, -1),
+			"conveyor_item_id": best_conv_id,
+			"target": best_target,
+		}
 
-	# 2. Fallback: pick from Inbound Dock buffer if it has an unreserved crate of this SKU
+	# 3. Fallback: pick from Inbound Dock buffer if it has an unreserved crate of this SKU
 	var best_score := 999999
 	for ib_cell_var in inbound_docks.keys():
 		var ib_cell: Vector2i = ib_cell_var
@@ -1548,14 +2452,50 @@ func _find_pickup_for_sku(from_cell: Vector2i, sku: String) -> Dictionary:
 			best_ib = ib_cell
 			best_target = ib_cell
 
-	return {"path": best_path, "shelf": Vector2i(-1, -1), "inbound": best_ib, "target": best_target}
+	return {
+		"path": best_path,
+		"shelf": Vector2i(-1, -1),
+		"inbound": best_ib,
+		"conveyor_item_id": -1,
+		"target": best_target,
+	}
 
 
-func _find_restock_plan(from_cell: Vector2i, shelf_cap: int) -> Dictionary:
+func _find_restock_plan(from_cell: Vector2i, shelf_cap: int, max_carry: int = 1) -> Dictionary:
 	var sku_counts := grid.get_sku_stock_counts()
 	var best_plan: Dictionary = {}
 	var best_score := 999999
 
+	# 1. Check unpacked crates waiting at conveyor endpoints (M2-1 AGV-Conveyor synergy)
+	for c_item in conveyor_items:
+		if bool(c_item.get("packed", false)) or not bool(c_item.get("at_endpoint", false)):
+			continue
+		if int(c_item.get("reserved_agv_id", -1)) != -1:
+			continue
+		var sku := str(c_item.get("sku", ""))
+		var c_cell: Vector2i = c_item["cell"]
+		var c_path := grid.find_path(from_cell, c_cell)
+		if c_path.is_empty():
+			continue
+		var shelf_cell := _find_best_restock_shelf_for_sku(c_cell, sku, shelf_cap)
+		if shelf_cell == Vector2i(-1, -1):
+			continue
+		var global_stock := int(sku_counts.get(sku, 0))
+		var score: int = c_path.size() + global_stock * 2 - 4
+		if score < best_score:
+			best_score = score
+			best_plan = {
+				"from_conveyor": true,
+				"conveyor_item_id": int(c_item["id"]),
+				"inbound": Vector2i(-1, -1),
+				"shelf": shelf_cell,
+				"sku": sku,
+				"batch_skus": [sku],
+				"path": c_path,
+				"score": score,
+			}
+
+	# 2. Check Inbound Dock buffers (supports multi-slot batch restock for Heavy AGVs!)
 	for ib_cell_var in inbound_docks.keys():
 		var ib_cell: Vector2i = ib_cell_var
 		var dock: Dictionary = inbound_docks[ib_cell]
@@ -1568,27 +2508,47 @@ func _find_restock_plan(from_cell: Vector2i, shelf_cap: int) -> Dictionary:
 		var q_arr: Array = dock["queue"]
 		var dock_pen: int = q_arr.size() * 4 + (2 if int(dock["active_agv_id"]) != -1 else 0)
 
-		# Collect unique available SKUs at this inbound dock
-		var tried_skus: Dictionary = {}
+		# Collect available unreserved SKUs at this inbound dock
+		var avail_counts: Dictionary = {}
 		for s in stock:
-			var sku := str(s)
-			if tried_skus.has(sku):
-				continue
-			tried_skus[sku] = true
-			if _inbound_available_sku_count(ib_cell, sku) <= 0:
-				continue
-			# Find best shelf with free slot accepting this SKU
+			var sid := str(s)
+			if not avail_counts.has(sid):
+				var cnt := _inbound_available_sku_count(ib_cell, sid)
+				if cnt > 0:
+					avail_counts[sid] = cnt
+
+		for sku_var in avail_counts.keys():
+			var sku := str(sku_var)
 			var shelf_cell := _find_best_restock_shelf_for_sku(ib_cell, sku, shelf_cap)
 			if shelf_cell == Vector2i(-1, -1):
 				continue
+			var free_slots := grid.get_shelf_free_slots(shelf_cell, shelf_cap)
+			var target_n := mini(max_carry, free_slots)
+			var batch: Array[String] = [sku]
+			if target_n > 1:
+				var rem_counts := avail_counts.duplicate()
+				rem_counts[sku] = int(rem_counts[sku]) - 1
+				# Fill remaining slots on the same Heavy AGV with SKUs accepted by this shelf
+				for cand_sku_var in rem_counts.keys():
+					var cand_sku := str(cand_sku_var)
+					if not grid.shelf_accepts_sku(shelf_cell, cand_sku):
+						continue
+					while batch.size() < target_n and int(rem_counts[cand_sku]) > 0:
+						batch.append(cand_sku)
+						rem_counts[cand_sku] = int(rem_counts[cand_sku]) - 1
+					if batch.size() >= target_n:
+						break
 			var global_stock := int(sku_counts.get(sku, 0))
-			var score: int = ib_path.size() + dock_pen + global_stock * 2
+			var score: int = ib_path.size() + dock_pen + global_stock * 2 - (batch.size() - 1) * 5
 			if score < best_score:
 				best_score = score
 				best_plan = {
+					"from_conveyor": false,
+					"conveyor_item_id": -1,
 					"inbound": ib_cell,
 					"shelf": shelf_cell,
 					"sku": sku,
+					"batch_skus": batch,
 					"path": ib_path,
 					"score": score,
 				}
@@ -1765,18 +2725,19 @@ func _drain_agv_battery(agv: Dictionary, rate_per_sec: float, dt: float) -> void
 
 
 func _update_agvs(dt: float) -> void:
-	var agv_cfg: Dictionary = config.get("agv", {})
-	var base_speed := float(agv_cfg.get("speed_cells_per_sec", 3.4)) * grid.cell_size
-	var pickup_dur := float(agv_cfg.get("pickup_duration", 0.45))
-	var drop_dur := float(agv_cfg.get("dropoff_duration", 0.35))
-	var drain_move := float(agv_cfg.get("drain_move_per_sec", 2.2))
-	var drain_carry := float(agv_cfg.get("drain_carry_per_sec", 3.6))
-	var drain_idle := float(agv_cfg.get("drain_idle_per_sec", 0.15))
-	var depleted_mult := float(agv_cfg.get("depleted_speed_multiplier", 0.38))
 	var charge_rate := get_charger_rate()
-	var resume_th := get_resume_battery_threshold()
 
 	for agv in agvs:
+		var tcfg := get_agv_type_cfg(str(agv.get("type", "standard")))
+		var base_speed := float(tcfg.get("speed_cells_per_sec", 3.4)) * grid.cell_size
+		var pickup_dur := float(tcfg.get("pickup_duration", 0.45))
+		var drop_dur := float(tcfg.get("dropoff_duration", 0.35))
+		var drain_move := float(tcfg.get("drain_move_per_sec", 2.2))
+		var drain_carry := float(tcfg.get("drain_carry_per_sec", 3.6))
+		var drain_idle := float(tcfg.get("drain_idle_per_sec", 0.15))
+		var depleted_mult := float(tcfg.get("depleted_speed_multiplier", 0.38))
+		var resume_th := float(tcfg.get("resume_battery_threshold", 95.0))
+
 		agv["no_charger_alert_cooldown"] = maxf(0.0, float(agv.get("no_charger_alert_cooldown", 0.0)) - dt)
 		agv_total_time += dt
 		var state := str(agv["state"])
@@ -1837,7 +2798,8 @@ func _update_agvs(dt: float) -> void:
 			_drain_agv_battery(agv, drain_idle, dt)
 			_update_waiting_dock_agv(agv, dt)
 		elif state == "to_pickup" or state == "to_dropoff":
-			var drain_rate := drain_carry if str(agv["carrying_sku"]) != "" else drain_move
+			var has_cargo := str(agv["carrying_sku"]) != "" or (agv.get("cargo", []) as Array).size() > 0
+			var drain_rate := drain_carry if has_cargo else drain_move
 			if not bool(agv.get("yielding", false)):
 				_drain_agv_battery(agv, drain_rate, dt)
 			else:
@@ -1920,7 +2882,7 @@ func _update_waiting_dock_agv(agv: Dictionary, dt: float) -> void:
 					agv["state"] = "to_dropoff"
 					dock_queue_switches += 1
 					return
-		elif kind == "inbound" and str(agv["task_type"]) == "restock":
+		elif kind == "inbound" and str(agv["task_type"]) == "restock" and (agv.get("batch_restock_skus", []) as Array).size() <= 1:
 			var sku := str(agv["restock_sku"])
 			for alt_cell_var in inbound_docks.keys():
 				var alt_cell: Vector2i = alt_cell_var
@@ -2101,12 +3063,37 @@ func _finish_pickup(agv: Dictionary) -> void:
 		_release_dock_claim(agv)
 
 	if tt == "restock":
-		var ib_cell: Vector2i = agv["dock_cell"]
 		var shelf_cell: Vector2i = agv["pickup_shelf"]
-		var sku := str(agv["restock_sku"])
-		if not _consume_reserved_inbound_item(ib_cell, sku):
-			_abort_agv_task(agv)
-			return
+		var loaded_cargo: Array = []
+		if bool(agv.get("restock_from_conveyor", false)):
+			var conv_iid := int(agv.get("pickup_conveyor_item_id", -1))
+			var taken := _consume_conveyor_item(conv_iid)
+			if taken.is_empty():
+				_abort_agv_task(agv)
+				return
+			conveyor_agv_pickups_total += 1
+			loaded_cargo.append({"sku": str(taken["sku"]), "packed": false, "order_id": -1})
+			agv["pickup_conveyor_item_id"] = -1
+		else:
+			var ib_cell: Vector2i = agv["dock_cell"]
+			var batch_skus: Array = agv.get("batch_restock_skus", [])
+			if batch_skus.is_empty() and str(agv["restock_sku"]) != "":
+				batch_skus = [str(agv["restock_sku"])]
+			var missed := 0
+			for bs in batch_skus:
+				var bsid := str(bs)
+				if _consume_reserved_inbound_item(ib_cell, bsid):
+					loaded_cargo.append({"sku": bsid, "packed": false, "order_id": -1})
+				else:
+					missed += 1
+			if missed > 0:
+				grid.release_shelf_in(shelf_cell, missed)
+			if loaded_cargo.is_empty():
+				_abort_agv_task(agv)
+				return
+			if loaded_cargo.size() > 1:
+				heavy_batch_trips_total += 1
+
 		var adj := grid.get_adjacent_walkable(shelf_cell)
 		var best_path: Array[Vector2i] = []
 		var best_target := Vector2i(-1, -1)
@@ -2116,9 +3103,11 @@ func _finish_pickup(agv: Dictionary) -> void:
 				best_path = p
 				best_target = cell
 		if best_path.is_empty():
-			_abort_agv_task(agv)
+			grid.release_shelf_in(shelf_cell, loaded_cargo.size())
+			_reset_agv_to_idle(agv)
 			return
-		agv["carrying_sku"] = sku
+		agv["cargo"] = loaded_cargo
+		agv["carrying_sku"] = str(loaded_cargo[0]["sku"])
 		agv["carrying_packed"] = false
 		agv["target_cell"] = best_target
 		agv["path"] = best_path
@@ -2135,7 +3124,15 @@ func _finish_pickup(agv: Dictionary) -> void:
 		var sku := str(order["sku"])
 		var shelf_cell: Vector2i = agv["pickup_shelf"]
 		var ib_cell: Vector2i = agv["dock_cell"]
-		if shelf_cell != Vector2i(-1, -1):
+		var conv_iid := int(agv.get("pickup_conveyor_item_id", -1))
+		if conv_iid != -1:
+			var taken := _consume_conveyor_item(conv_iid)
+			if taken.is_empty():
+				_abort_agv_task(agv)
+				return
+			conveyor_agv_pickups_total += 1
+			agv["pickup_conveyor_item_id"] = -1
+		elif shelf_cell != Vector2i(-1, -1):
 			if not grid.consume_reserved_shelf_item(shelf_cell, sku):
 				_abort_agv_task(agv)
 				return
@@ -2155,6 +3152,7 @@ func _finish_pickup(agv: Dictionary) -> void:
 			return
 
 		order["state"] = "to_pack"
+		agv["cargo"] = [{"sku": sku, "packed": false, "order_id": int(order["id"])}]
 		agv["carrying_sku"] = sku
 		agv["carrying_packed"] = false
 		agv["target_cell"] = ps_cell
@@ -2163,15 +3161,56 @@ func _finish_pickup(agv: Dictionary) -> void:
 		agv["state"] = "to_dropoff"
 		return
 
-	if tt == "order_to_outbound":
+	if tt == "conveyor_to_outbound":
 		var oid := int(agv["order_id"])
 		var oidx := _find_order_index(oid)
-		if oidx == -1:
+		var conv_iid := int(agv.get("pickup_conveyor_item_id", -1))
+		var taken := _consume_conveyor_item(conv_iid)
+		agv["pickup_conveyor_item_id"] = -1
+		if oidx == -1 or taken.is_empty():
 			_abort_agv_task(agv, false)
 			return
+		conveyor_agv_pickups_total += 1
 		var order: Dictionary = orders[oidx]
 		var sku := str(order["sku"])
-		_remove_pick_station_job(oid)
+		var ob_info := _find_best_outbound_dock(agv["grid_pos"])
+		var best_ob: Vector2i = ob_info["cell"]
+		var best_ob_path: Array[Vector2i] = ob_info["path"]
+		if best_ob == Vector2i(-1, -1) or best_ob_path.is_empty():
+			_abort_agv_task(agv)
+			return
+		order["state"] = "delivering"
+		agv["task_type"] = "order_to_outbound"
+		agv["cargo"] = [{"sku": sku, "packed": true, "order_id": oid}]
+		agv["carrying_sku"] = sku
+		agv["carrying_packed"] = true
+		agv["dock_cell"] = best_ob
+		agv["target_cell"] = best_ob
+		agv["path"] = best_ob_path
+		agv["path_index"] = 1 if best_ob_path.size() > 1 else 0
+		agv["state"] = "to_dropoff"
+		return
+
+	if tt == "order_to_outbound":
+		var all_oids: Array[int] = [int(agv["order_id"])]
+		for boid in agv.get("batch_order_ids", []):
+			all_oids.append(int(boid))
+		var loaded_cargo: Array = []
+		var valid_oids: Array[int] = []
+		for oid in all_oids:
+			var oidx := _find_order_index(oid)
+			if oidx == -1:
+				continue
+			var order: Dictionary = orders[oidx]
+			_remove_pick_station_job(oid)
+			order["state"] = "delivering"
+			loaded_cargo.append({"sku": str(order["sku"]), "packed": true, "order_id": oid})
+			valid_oids.append(oid)
+		if loaded_cargo.is_empty():
+			_abort_agv_task(agv, false)
+			return
+		if loaded_cargo.size() > 1:
+			heavy_batch_trips_total += 1
 
 		var ob_info := _find_best_outbound_dock(agv["grid_pos"])
 		var best_ob: Vector2i = ob_info["cell"]
@@ -2180,8 +3219,10 @@ func _finish_pickup(agv: Dictionary) -> void:
 			_abort_agv_task(agv)
 			return
 
-		order["state"] = "delivering"
-		agv["carrying_sku"] = sku
+		agv["order_id"] = valid_oids[0]
+		agv["batch_order_ids"] = valid_oids.slice(1)
+		agv["cargo"] = loaded_cargo
+		agv["carrying_sku"] = str(loaded_cargo[0]["sku"])
 		agv["carrying_packed"] = true
 		agv["dock_cell"] = best_ob
 		agv["target_cell"] = best_ob
@@ -2199,10 +3240,14 @@ func _finish_dropoff(agv: Dictionary) -> void:
 
 	if tt == "restock":
 		var shelf_cell: Vector2i = agv["pickup_shelf"]
-		var sku := str(agv["carrying_sku"])
-		grid.release_shelf_in(shelf_cell)
-		if grid.add_shelf_item(shelf_cell, sku, get_building_capacity("shelf")):
-			restocked_total += 1
+		var cargo: Array = agv.get("cargo", [])
+		if cargo.is_empty() and str(agv["carrying_sku"]) != "":
+			cargo = [{"sku": str(agv["carrying_sku"]), "packed": false, "order_id": -1}]
+		grid.release_shelf_in(shelf_cell, maxi(1, cargo.size()))
+		var scap := get_building_capacity("shelf")
+		for c_entry in cargo:
+			if grid.add_shelf_item(shelf_cell, str(c_entry["sku"]), scap):
+				restocked_total += 1
 		_reset_agv_to_idle(agv)
 		return
 
@@ -2229,25 +3274,38 @@ func _finish_dropoff(agv: Dictionary) -> void:
 		return
 
 	if tt == "order_to_outbound":
-		var oidx := _find_order_index(int(agv["order_id"]))
-		if oidx != -1:
+		var all_oids: Array[int] = []
+		if int(agv["order_id"]) != -1:
+			all_oids.append(int(agv["order_id"]))
+		for boid in agv.get("batch_order_ids", []):
+			if not all_oids.has(int(boid)):
+				all_oids.append(int(boid))
+		var econ_cfg: Dictionary = config.get("economy", {})
+		var total_reward := 0
+		var delivered_n := 0
+		for oid in all_oids:
+			var oidx := _find_order_index(oid)
+			if oidx == -1:
+				continue
 			var order: Dictionary = orders[oidx]
-			var econ_cfg: Dictionary = config.get("economy", {})
 			var reward := int(order["reward"])
 			if bool(order["from_shelf"]):
 				reward += int(econ_cfg.get("shelf_bonus", 12))
 			reward += int(econ_cfg.get("pick_station_bonus", 10))
-
 			gold += reward
 			total_earned += reward
+			total_reward += reward
 			completed_orders += 1
+			delivered_n += 1
 			completed_order_times.append(elapsed_time)
-			_record_ledger("order_income", reward, "订单 #%d 交付" % int(order["id"]))
+			_record_ledger("order_income", reward, "订单 #%d 交付" % oid)
 			if outbound_docks.has(finished_dock_cell):
 				outbound_docks[finished_dock_cell]["dispatched_count"] = int(outbound_docks[finished_dock_cell]["dispatched_count"]) + 1
 			orders.remove_at(oidx)
+		if delivered_n > 0:
 			events.append("deliver")
-			_add_float_text(agv["world_pos"], "+%dG" % reward, Color(0.28, 0.94, 0.56))
+			var txt := ("+%dG (×%d)" % [total_reward, delivered_n]) if delivered_n > 1 else ("+%dG" % total_reward)
+			_add_float_text(agv["world_pos"], txt, Color(0.28, 0.94, 0.56))
 		_reset_agv_to_idle(agv)
 		return
 
@@ -2257,9 +3315,12 @@ func _reset_agv_to_idle(agv: Dictionary) -> void:
 	agv["state"] = "idle"
 	agv["task_type"] = ""
 	agv["order_id"] = -1
+	agv["batch_order_ids"] = []
 	agv["carrying_sku"] = ""
 	agv["carrying_packed"] = false
+	agv["cargo"] = []
 	agv["pickup_shelf"] = Vector2i(-1, -1)
+	agv["pickup_conveyor_item_id"] = -1
 	agv["pick_station"] = Vector2i(-1, -1)
 	agv["dock_cell"] = Vector2i(-1, -1)
 	agv["dock_kind"] = ""
@@ -2267,6 +3328,8 @@ func _reset_agv_to_idle(agv: Dictionary) -> void:
 	agv["wait_timer"] = 0.0
 	agv["is_restock"] = false
 	agv["restock_sku"] = ""
+	agv["batch_restock_skus"] = []
+	agv["restock_from_conveyor"] = false
 	agv["reserved_cell"] = Vector2i(-1, -1)
 	agv["yielding"] = false
 	agv["yield_timer"] = 0.0
@@ -2285,14 +3348,23 @@ func _abort_agv_task(agv: Dictionary, restore_order: bool = true) -> void:
 	var shelf_cell: Vector2i = agv["pickup_shelf"]
 	var ps_cell: Vector2i = agv["pick_station"]
 	var dock_cell: Vector2i = agv["dock_cell"]
+	var conv_iid := int(agv.get("pickup_conveyor_item_id", -1))
 
 	_release_dock_claim(agv)
 	_release_charger_claim(agv)
+	if conv_iid != -1:
+		_release_conveyor_item_reservation(conv_iid, int(agv["id"]))
 
 	if tt == "restock":
-		if carrying == "":
-			_release_inbound_out(dock_cell, str(agv["restock_sku"]))
-		grid.release_shelf_in(shelf_cell)
+		var batch_skus: Array = agv.get("batch_restock_skus", [])
+		if carrying == "" and not bool(agv.get("restock_from_conveyor", false)):
+			if batch_skus.size() > 0:
+				for bs in batch_skus:
+					_release_inbound_out(dock_cell, str(bs))
+			elif str(agv["restock_sku"]) != "":
+				_release_inbound_out(dock_cell, str(agv["restock_sku"]))
+		var rel_n := maxi(1, (agv.get("cargo", []) as Array).size() if carrying != "" else maxi(1, batch_skus.size()))
+		grid.release_shelf_in(shelf_cell, rel_n)
 	elif tt == "order_to_pick":
 		var sku := carrying
 		var oidx := _find_order_index(oid)
@@ -2309,19 +3381,31 @@ func _abort_agv_task(agv: Dictionary, restore_order: bool = true) -> void:
 			orders[oidx]["state"] = "pending"
 			orders[oidx]["agv_id"] = -1
 			orders[oidx]["pick_station"] = Vector2i(-1, -1)
-	elif tt == "order_to_outbound":
+	elif tt == "conveyor_to_outbound":
 		var oidx := _find_order_index(oid)
-		if carrying == "":
-			_clear_pick_job_pickup_agv(oid, int(agv["id"]))
-			if restore_order and oidx != -1:
-				orders[oidx]["state"] = "packed"
-				orders[oidx]["agv_id"] = -1
-		else:
-			if restore_order and oidx != -1:
-				orders[oidx]["state"] = "pending"
-				orders[oidx]["agv_id"] = -1
-				orders[oidx]["pick_station"] = Vector2i(-1, -1)
-				orders[oidx]["pack_progress"] = 0.0
+		if restore_order and oidx != -1:
+			orders[oidx]["state"] = "on_conveyor" if _find_conveyor_item_index(conv_iid) != -1 else "pending"
+			orders[oidx]["agv_id"] = -1
+	elif tt == "order_to_outbound":
+		var all_oids: Array[int] = []
+		if oid != -1:
+			all_oids.append(oid)
+		for boid in agv.get("batch_order_ids", []):
+			if not all_oids.has(int(boid)):
+				all_oids.append(int(boid))
+		for one_oid in all_oids:
+			var oidx := _find_order_index(one_oid)
+			if carrying == "":
+				_clear_pick_job_pickup_agv(one_oid, int(agv["id"]))
+				if restore_order and oidx != -1:
+					orders[oidx]["state"] = "packed"
+					orders[oidx]["agv_id"] = -1
+			else:
+				if restore_order and oidx != -1:
+					orders[oidx]["state"] = "pending"
+					orders[oidx]["agv_id"] = -1
+					orders[oidx]["pick_station"] = Vector2i(-1, -1)
+					orders[oidx]["pack_progress"] = 0.0
 
 	_reset_agv_to_idle(agv)
 
@@ -2369,6 +3453,10 @@ func _tile_id_to_building_key(tile_id: int) -> String:
 			return "pick_station"
 		WarehouseGrid.TileType.CHARGER:
 			return "charger"
+		WarehouseGrid.TileType.CONVEYOR:
+			return "conveyor"
+		WarehouseGrid.TileType.SORTER:
+			return "sorter"
 		_:
 			return ""
 

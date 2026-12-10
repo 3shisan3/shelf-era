@@ -8,7 +8,18 @@ enum TileType {
 	CHARGER = 3,
 	INBOUND = 4,
 	OUTBOUND = 5,
+	CONVEYOR = 6,
+	SORTER = 7,
 }
+
+# Cardinal direction constants: 0=E, 1=S, 2=W, 3=N
+const DIR_VECS: Array[Vector2i] = [
+	Vector2i(1, 0),
+	Vector2i(0, 1),
+	Vector2i(-1, 0),
+	Vector2i(0, -1),
+]
+const DIR_LABELS: Array[String] = ["东→", "南↓", "西←", "北↑"]
 
 var width: int = 20
 var height: int = 12
@@ -16,6 +27,8 @@ var cell_size: float = 52.0
 
 # Flat tile storage (no per-cell nodes)
 var tiles: PackedInt32Array = PackedInt32Array()
+# Flat per-cell direction storage for conveyors & sorters (0=E,1=S,2=W,3=N)
+var tile_dirs: PackedInt32Array = PackedInt32Array()
 # Shelf multi-SKU slot storage: Vector2i -> Array[String] of SKU ids
 var shelf_stock: Dictionary = {}
 # Optional per-shelf SKU filter: Vector2i -> String ("" = multi-SKU mixed storage)
@@ -34,6 +47,8 @@ func setup(p_width: int, p_height: int, p_cell_size: float) -> void:
 	cell_size = p_cell_size
 	tiles.resize(width * height)
 	tiles.fill(TileType.FLOOR)
+	tile_dirs.resize(width * height)
+	tile_dirs.fill(0)
 	shelf_stock.clear()
 	shelf_filter.clear()
 	shelf_reserved_in.clear()
@@ -66,18 +81,53 @@ func is_walkable_tile(tile_type: int) -> bool:
 	return tile_type != TileType.SHELF
 
 
+func is_conveyor_tile(tile_type: int) -> bool:
+	return tile_type == TileType.CONVEYOR or tile_type == TileType.SORTER
+
+
+func is_conveyor_cell(cell: Vector2i) -> bool:
+	if not in_bounds(cell):
+		return false
+	return is_conveyor_tile(tiles[_idx(cell)])
+
+
+static func dir_to_vec(d: int) -> Vector2i:
+	return DIR_VECS[d & 3]
+
+
+static func dir_to_angle(d: int) -> float:
+	return float(d & 3) * (PI * 0.5)
+
+
+static func dir_to_label(d: int) -> String:
+	return DIR_LABELS[d & 3]
+
+
+func get_tile_dir(cell: Vector2i) -> int:
+	if not in_bounds(cell):
+		return 0
+	return tile_dirs[_idx(cell)]
+
+
+func set_tile_dir(cell: Vector2i, d: int) -> void:
+	if not in_bounds(cell):
+		return
+	tile_dirs[_idx(cell)] = d & 3
+
+
 func is_walkable(cell: Vector2i) -> bool:
 	if not in_bounds(cell):
 		return false
 	return is_walkable_tile(tiles[_idx(cell)])
 
 
-func set_tile(cell: Vector2i, tile_type: int) -> void:
+func set_tile(cell: Vector2i, tile_type: int, dir: int = 0) -> void:
 	if not in_bounds(cell):
 		return
 	var idx := _idx(cell)
 	var prev := tiles[idx]
 	tiles[idx] = tile_type
+	tile_dirs[idx] = (dir & 3) if is_conveyor_tile(tile_type) else 0
 	astar.set_point_solid(cell, not is_walkable_tile(tile_type))
 	if tile_type == TileType.SHELF:
 		if not shelf_stock.has(cell):
@@ -249,16 +299,17 @@ func get_shelf_free_slots(cell: Vector2i, capacity: int) -> int:
 	return maxi(0, capacity - items.size() - res_in)
 
 
-func reserve_shelf_in(cell: Vector2i, capacity: int) -> bool:
-	if get_shelf_free_slots(cell, capacity) <= 0:
+func reserve_shelf_in(cell: Vector2i, capacity: int, count: int = 1) -> bool:
+	var n := maxi(1, count)
+	if get_shelf_free_slots(cell, capacity) < n:
 		return false
-	shelf_reserved_in[cell] = int(shelf_reserved_in.get(cell, 0)) + 1
+	shelf_reserved_in[cell] = int(shelf_reserved_in.get(cell, 0)) + n
 	return true
 
 
-func release_shelf_in(cell: Vector2i) -> void:
+func release_shelf_in(cell: Vector2i, count: int = 1) -> void:
 	if shelf_reserved_in.has(cell):
-		shelf_reserved_in[cell] = maxi(0, int(shelf_reserved_in[cell]) - 1)
+		shelf_reserved_in[cell] = maxi(0, int(shelf_reserved_in[cell]) - maxi(1, count))
 
 
 func add_shelf_item(cell: Vector2i, sku: String, capacity: int) -> bool:

@@ -10,6 +10,7 @@ var sim: WarehouseSimulation
 var sfx: SfxPlayer
 var _is_panning: bool = false
 var _selected_tool: String = "shelf"
+var _build_dir: int = 0
 var _orders_collapsed: bool = false
 var _stats_visible: bool = false
 var _toast_timer: float = 0.0
@@ -40,7 +41,8 @@ var _btn_speed_1x: Button
 var _btn_speed_2x: Button
 var _btn_pause: Button
 var _btn_mute: Button
-var _btn_buy_agv: Button
+var _btn_rotate: Button
+var _agv_buy_buttons: Dictionary = {} # type_id -> Button
 var _btn_stats: Button
 var _btn_heatmap: Button
 
@@ -83,6 +85,7 @@ func _ready() -> void:
 
 	warehouse_view.sim = sim
 	warehouse_view.selected_tool = _selected_tool
+	warehouse_view.build_dir = _build_dir
 
 	_load_ui_assets()
 	if _ui_font != null:
@@ -90,6 +93,7 @@ func _ready() -> void:
 	_center_camera()
 	_build_hud()
 	_refresh_tool_buttons()
+	_refresh_rotate_button()
 	_refresh_speed_buttons()
 	warehouse_view.sync_visuals()
 	_refresh_hud(true)
@@ -134,11 +138,18 @@ func _load_ui_assets() -> void:
 		"ico_info": "res://assets/ui/ico_info.png",
 		"ico_power": "res://assets/ui/ico_power.png",
 		"ico_stats": "res://assets/ui/ico_stats.png",
+		"ico_sorter": "res://assets/ui/ico_sorter.png",
+		"arrow_blue_e": "res://assets/ui/arrow_blue_e.png",
 		"icon_coin": "res://assets/sprites/icon_coin.png",
-		"agv_icon": "res://assets/sprites/agv_icon.png",
+		"agv_icon": "res://assets/sprites/agv_standard.png",
+		"agv_standard": "res://assets/sprites/agv_standard.png",
+		"agv_fast": "res://assets/sprites/agv_fast.png",
+		"agv_heavy": "res://assets/sprites/agv_heavy.png",
 		"shelf_icon": "res://assets/sprites/shelf_base.png",
 		"pick_icon": "res://assets/sprites/pick_station.png",
 		"charger_icon": "res://assets/sprites/charger_coil.png",
+		"conveyor_icon": "res://assets/sprites/conveyor_track.png",
+		"sorter_icon": "res://assets/sprites/sorter_hub.png",
 		"crate_elec": "res://assets/sprites/crate_elec.png",
 		"crate_pack": "res://assets/sprites/crate_pack.png",
 		"crate_part": "res://assets/sprites/crate_part.png",
@@ -154,6 +165,12 @@ func _load_ui_assets() -> void:
 			"hover": _make_tex_style(tex, Color(1.12, 1.12, 1.12, 1.0), 14, 14, 14, 14, 10, 6),
 			"pressed": _make_tex_style(tex, Color(0.86, 0.86, 0.86, 1.0), 14, 14, 14, 14, 10, 6),
 			"disabled": _make_tex_style(tex, Color(0.55, 0.58, 0.62, 0.65), 14, 14, 14, 14, 10, 6),
+		}
+		_btn_styles["compact_" + color_key] = {
+			"normal": _make_tex_style(tex, Color.WHITE, 12, 12, 12, 12, 6, 5),
+			"hover": _make_tex_style(tex, Color(1.12, 1.12, 1.12, 1.0), 12, 12, 12, 12, 6, 5),
+			"pressed": _make_tex_style(tex, Color(0.86, 0.86, 0.86, 1.0), 12, 12, 12, 12, 6, 5),
+			"disabled": _make_tex_style(tex, Color(0.55, 0.58, 0.62, 0.65), 12, 12, 12, 12, 6, 5),
 		}
 
 
@@ -206,9 +223,11 @@ func _apply_button_theme(
 	btn: Button,
 	color_key: String,
 	font_color: Color = Color(0.08, 0.11, 0.15),
-	tint_icon: bool = true
+	tint_icon: bool = true,
+	compact: bool = false
 ) -> void:
-	var styles: Dictionary = _btn_styles.get(color_key, {})
+	var skey := ("compact_" + color_key) if compact else color_key
+	var styles: Dictionary = _btn_styles.get(skey, _btn_styles.get(color_key, {}))
 	if styles.has("normal"):
 		btn.add_theme_stylebox_override("normal", styles["normal"])
 		btn.add_theme_stylebox_override("hover", styles["hover"])
@@ -224,10 +243,10 @@ func _apply_button_theme(
 	btn.add_theme_color_override("icon_hover_color", ico_col)
 	btn.add_theme_color_override("icon_pressed_color", ico_col)
 	btn.add_theme_color_override("icon_disabled_color", Color(0.70, 0.74, 0.80, 0.65))
-	btn.add_theme_font_size_override("font_size", 13)
-	btn.add_theme_constant_override("icon_max_width", 20)
+	btn.add_theme_font_size_override("font_size", 11 if compact else 13)
+	btn.add_theme_constant_override("icon_max_width", 16 if compact else 20)
 	btn.expand_icon = false
-	btn.custom_minimum_size = Vector2(0, 34)
+	btn.custom_minimum_size = Vector2(0, 32 if compact else 34)
 
 
 func _make_icon_rect(tex: Texture2D, sz: int = 20, tint: Color = Color.WHITE) -> TextureRect:
@@ -337,18 +356,28 @@ func _unhandled_input(event: InputEvent) -> void:
 			var cell := sim.grid.world_to_cell(get_global_mouse_position())
 			warehouse_view.hover_cell = cell
 			if _selected_tool != "" and sim.grid.in_bounds(cell):
-				var res := sim.try_build(cell, _selected_tool)
+				var res := sim.try_build(cell, _selected_tool, _build_dir)
 				if res["ok"]:
 					sfx.play("build")
 				else:
 					sfx.play("error")
 					_show_toast(str(res["reason"]))
 			elif _selected_tool == "" and sim.grid.in_bounds(cell):
-				if sim.grid.get_tile(cell) == WarehouseGrid.TileType.SHELF:
+				var tile := sim.grid.get_tile(cell)
+				if tile == WarehouseGrid.TileType.SHELF:
 					var next_flt := sim.cycle_shelf_filter(cell)
 					sfx.play("click", -8.0)
 					var flt_name := "混放（全品类）" if next_flt == "" else "专放：" + sim.get_sku_label(next_flt)
 					_show_toast("货架 [%d,%d] 储位策略：%s" % [cell.x, cell.y, flt_name])
+				elif tile == WarehouseGrid.TileType.SORTER:
+					var next_mode := sim.cycle_sorter_mode(cell)
+					sfx.play("click", -8.0)
+					_show_toast("分拣口 [%d,%d] 模式：%s" % [cell.x, cell.y, sim.get_sorter_mode_label(next_mode)])
+				elif tile == WarehouseGrid.TileType.CONVEYOR:
+					var rot := sim.rotate_tile(cell)
+					if bool(rot["ok"]):
+						sfx.play("click", -8.0)
+						_show_toast("传送带 [%d,%d] 转向：%s" % [cell.x, cell.y, WarehouseGrid.dir_to_label(int(rot["dir"]))])
 		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 			if sim.paused or sim.game_over or _is_over_hud(event.position):
 				return
@@ -369,10 +398,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				_select_tool("pick_station")
 			KEY_3:
 				_select_tool("charger")
-			KEY_4, KEY_ESCAPE:
+			KEY_4:
+				_select_tool("conveyor")
+			KEY_5:
+				_select_tool("sorter")
+			KEY_6, KEY_ESCAPE:
 				_select_tool("")
 			KEY_B:
-				_on_buy_agv()
+				_on_buy_agv("standard")
+			KEY_N:
+				_on_buy_agv("fast")
+			KEY_V:
+				_on_buy_agv("heavy")
 			KEY_SPACE:
 				_on_toggle_pause()
 			KEY_F, KEY_TAB:
@@ -385,9 +422,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_toggle_heatmap()
 			KEY_M:
 				_on_toggle_mute()
+			KEY_Q, KEY_E:
+				_on_rotate_dir()
 			KEY_R:
 				if sim.game_over:
 					_on_restart()
+				else:
+					_on_rotate_dir()
 
 
 func _select_tool(tool_key: String) -> void:
@@ -397,11 +438,35 @@ func _select_tool(tool_key: String) -> void:
 	_refresh_tool_buttons()
 
 
-func _on_buy_agv() -> void:
-	var res := sim.try_buy_agv()
+func _on_rotate_dir() -> void:
+	if _selected_tool == "" and sim.grid.in_bounds(warehouse_view.hover_cell):
+		var rot := sim.rotate_tile(warehouse_view.hover_cell)
+		if bool(rot["ok"]):
+			sfx.play("click", -8.0)
+			_show_toast("设备转向：%s" % WarehouseGrid.dir_to_label(int(rot["dir"])))
+			warehouse_view.sync_visuals()
+			return
+	_build_dir = (_build_dir + 1) & 3
+	warehouse_view.build_dir = _build_dir
+	sfx.play("click", -9.0)
+	_refresh_rotate_button()
+	_show_toast("铺设方向：%s" % WarehouseGrid.dir_to_label(_build_dir))
+	warehouse_view.sync_visuals()
+
+
+func _refresh_rotate_button() -> void:
+	if _btn_rotate == null:
+		return
+	_btn_rotate.text = "[R]%s" % WarehouseGrid.dir_to_label(_build_dir)
+	var active := _selected_tool == "conveyor" or _selected_tool == "sorter"
+	_apply_button_theme(_btn_rotate, "yellow" if active else "grey", Color(0.12, 0.10, 0.04) if active else Color(0.10, 0.14, 0.20), false, true)
+
+
+func _on_buy_agv(type_id: String = "standard") -> void:
+	var res := sim.try_buy_agv(type_id)
 	if res["ok"]:
 		sfx.play("buy_agv")
-		_show_toast("已部署新 AGV（-%dG）" % sim.get_agv_cost())
+		_show_toast("已部署%s（-%dG）" % [str(res.get("name", "AGV")), int(res.get("cost", 100))])
 	else:
 		sfx.play("error")
 		_show_toast(str(res["reason"]))
@@ -450,7 +515,7 @@ func _on_toggle_stats_panel() -> void:
 	if _stats_panel != null:
 		_stats_panel.visible = _stats_visible
 	if _btn_stats != null:
-		_apply_button_theme(_btn_stats, "blue" if _stats_visible else "grey", Color(0.97, 0.99, 1.0) if _stats_visible else Color(0.10, 0.14, 0.20))
+		_apply_button_theme(_btn_stats, "blue" if _stats_visible else "grey", Color(0.97, 0.99, 1.0) if _stats_visible else Color(0.10, 0.14, 0.20), true, true)
 	_refresh_hud(true)
 
 
@@ -459,7 +524,7 @@ func _on_toggle_heatmap() -> void:
 	sfx.play("toggle", -9.0)
 	if _btn_heatmap != null:
 		var on: bool = bool(warehouse_view.show_heatmap)
-		_apply_button_theme(_btn_heatmap, "yellow" if on else "grey", Color(0.12, 0.10, 0.04) if on else Color(0.10, 0.14, 0.20))
+		_apply_button_theme(_btn_heatmap, "yellow" if on else "grey", Color(0.12, 0.10, 0.04) if on else Color(0.10, 0.14, 0.20), true, true)
 	_show_toast("通道热力视图：已开启" if warehouse_view.show_heatmap else "通道热力视图：已关闭")
 	warehouse_view.sync_visuals()
 
@@ -843,15 +908,17 @@ func _build_hud() -> void:
 	_hud_root.add_child(bottom_panel)
 
 	var bottom_row := HBoxContainer.new()
-	bottom_row.add_theme_constant_override("separation", 8)
+	bottom_row.add_theme_constant_override("separation", 4)
 	bottom_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	bottom_panel.add_child(bottom_row)
 
 	var tool_defs: Array[Array] = [
-		["shelf", "[1] 货架 (%dG)" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
-		["pick_station", "[2] 拣货站 (%dG)" % sim.get_building_cost("pick_station"), "pick_icon", "建造拣货打包站（同时打包 3 笔订单）"],
-		["charger", "[3] 充电桩 (%dG)" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩（低电自动前往补能）"],
-		["", "[4] 检视", "ico_info", "检视地块 / 左键切换货架品类筛选 / 右键拆除"],
+		["shelf", "[1]货架%dG" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
+		["pick_station", "[2]拣货%dG" % sim.get_building_cost("pick_station"), "pick_icon", "建造拣货打包站（同时打包 3 笔订单）"],
+		["charger", "[3]充电%dG" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩（低电自动补能）"],
+		["conveyor", "[4]传送%dG" % sim.get_building_cost("conveyor"), "conveyor_icon", "铺设定向传送带（R 旋转方向；货物连续输送，末端支持 AGV 取货）"],
+		["sorter", "[5]分拣%dG" % sim.get_building_cost("sorter"), "sorter_icon", "建造自动分拣口（智能按目标分流至出库口/拣货站/货架，检视模式下可切换品类侧分）"],
+		["", "[6]检视", "ico_info", "检视地块 / 左键切换货架筛选或分拣模式或旋转传送带 / 右键拆除"],
 	]
 	for td in tool_defs:
 		var tkey := str(td[0])
@@ -860,48 +927,64 @@ func _build_hud() -> void:
 		btn.text = str(td[1])
 		btn.icon = _ui_tex.get(str(td[2]))
 		btn.tooltip_text = str(td[3])
-		_apply_button_theme(btn, "grey")
+		_apply_button_theme(btn, "grey", Color(0.10, 0.14, 0.20), tkey == "", true)
 		btn.pressed.connect(func() -> void: _select_tool(tkey))
 		bottom_row.add_child(btn)
 		_tool_buttons[tkey] = btn
 
-	_btn_buy_agv = Button.new()
-	_btn_buy_agv.name = "BtnBuyAgv"
-	_btn_buy_agv.text = "[B] 购入 AGV (%dG)" % sim.get_agv_cost()
-	_btn_buy_agv.icon = _ui_tex.get("agv_icon")
-	_btn_buy_agv.tooltip_text = "部署一台新的自动搬运 AGV 机器人"
-	_apply_button_theme(_btn_buy_agv, "green", Color(0.06, 0.14, 0.08), false)
-	_btn_buy_agv.pressed.connect(_on_buy_agv)
-	bottom_row.add_child(_btn_buy_agv)
+	_btn_rotate = Button.new()
+	_btn_rotate.name = "BtnRotate"
+	_btn_rotate.text = "[R]东→"
+	_btn_rotate.icon = _ui_tex.get("arrow_blue_e")
+	_btn_rotate.tooltip_text = "顺时针旋转传送带/分拣口铺设方向 (R / Q / E)"
+	_apply_button_theme(_btn_rotate, "grey", Color(0.10, 0.14, 0.20), false, true)
+	_btn_rotate.pressed.connect(_on_rotate_dir)
+	bottom_row.add_child(_btn_rotate)
+
+	var vsep := VSeparator.new()
+	bottom_row.add_child(vsep)
+
+	# M2-2: 3 JSON-driven AGV Robot Purchase Buttons
+	var agv_hotkeys := {"standard": "B", "fast": "N", "heavy": "V"}
+	var agv_btn_colors := {"standard": "yellow", "fast": "blue", "heavy": "green"}
+	for tid in sim.get_agv_type_order():
+		var tcfg := sim.get_agv_type_cfg(tid)
+		var hk := str(agv_hotkeys.get(tid, "B"))
+		var sname := str(tcfg.get("short_name", tid))
+		var cost := int(tcfg.get("cost", 100))
+		var bcol := str(agv_btn_colors.get(tid, "green"))
+		var fcol := Color(0.97, 0.99, 1.0) if bcol == "blue" else Color(0.08, 0.11, 0.14)
+		var btn := Button.new()
+		btn.name = "BtnBuyAgv_" + tid
+		btn.text = "[%s]%s%dG" % [hk, sname, cost]
+		btn.icon = _ui_tex.get("agv_" + str(tcfg.get("sprite_key", tid)), _ui_tex.get("agv_icon"))
+		btn.tooltip_text = "%s（%dG）\n%s" % [str(tcfg.get("name", sname)), cost, str(tcfg.get("desc", ""))]
+		_apply_button_theme(btn, bcol, fcol, false, true)
+		var cap_tid := tid
+		btn.pressed.connect(func() -> void: _on_buy_agv(cap_tid))
+		bottom_row.add_child(btn)
+		_agv_buy_buttons[tid] = btn
+
+	var vsep2 := VSeparator.new()
+	bottom_row.add_child(vsep2)
 
 	_btn_stats = Button.new()
 	_btn_stats.name = "BtnStats"
-	_btn_stats.text = "[T] 统计"
+	_btn_stats.text = "[T]统计"
 	_btn_stats.icon = _ui_tex.get("ico_stats")
 	_btn_stats.tooltip_text = "打开 / 关闭运营统计与账本面板 (T)"
-	_apply_button_theme(_btn_stats, "grey")
+	_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_stats.pressed.connect(_on_toggle_stats_panel)
 	bottom_row.add_child(_btn_stats)
 
 	_btn_heatmap = Button.new()
 	_btn_heatmap.name = "BtnHeatmap"
-	_btn_heatmap.text = "[H] 热力"
+	_btn_heatmap.text = "[H]热力"
 	_btn_heatmap.icon = _ui_tex.get("ico_list")
 	_btn_heatmap.tooltip_text = "切换仓储通道交通热力视图 (H)"
-	_apply_button_theme(_btn_heatmap, "grey")
+	_apply_button_theme(_btn_heatmap, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_heatmap.pressed.connect(_on_toggle_heatmap)
 	bottom_row.add_child(_btn_heatmap)
-
-	var b_spacer := Control.new()
-	b_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	b_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_row.add_child(b_spacer)
-
-	var hint := Label.new()
-	hint.text = "左键建造 | 右键拆除 | WASD平移 | 滚轮缩放 | 空格暂停 | T统计 | H热力"
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", Color(0.66, 0.76, 0.86))
-	bottom_row.add_child(hint)
 
 	# --- FLOATING HOVER COST & REASON TOOLTIP ---
 	_hover_tooltip = PanelContainer.new()
@@ -1061,9 +1144,10 @@ func _refresh_tool_buttons() -> void:
 		var btn: Button = _tool_buttons[tkey]
 		var is_inspect := str(tkey) == ""
 		if str(tkey) == _selected_tool:
-			_apply_button_theme(btn, "blue", Color(0.97, 0.99, 1.0), is_inspect)
+			_apply_button_theme(btn, "blue", Color(0.97, 0.99, 1.0), is_inspect, true)
 		else:
-			_apply_button_theme(btn, "grey", Color(0.10, 0.14, 0.20), is_inspect)
+			_apply_button_theme(btn, "grey", Color(0.10, 0.14, 0.20), is_inspect, true)
+	_refresh_rotate_button()
 
 
 func _refresh_speed_buttons() -> void:
@@ -1120,9 +1204,10 @@ func _refresh_hover_tooltip() -> void:
 		var bname := str(bcfg.get("name", _selected_tool))
 		var cost := int(bcfg.get("cost", 0))
 		var check := sim.can_build(cell, _selected_tool)
-		_hover_title_lbl.text = "%s（-%dG） [%d,%d]" % [bname, cost, cell.x, cell.y]
+		var dir_tag := " %s" % WarehouseGrid.dir_to_label(_build_dir) if (_selected_tool == "conveyor" or _selected_tool == "sorter") else ""
+		_hover_title_lbl.text = "%s%s（-%dG） [%d,%d]" % [bname, dir_tag, cost, cell.x, cell.y]
 		if bool(check["ok"]):
-			_hover_detail_lbl.text = "左键：在此建造"
+			_hover_detail_lbl.text = "左键：在此建造" + (" | R：旋转方向" if dir_tag != "" else "")
 			_hover_detail_lbl.add_theme_color_override("font_color", Color(0.36, 0.96, 0.60))
 		else:
 			_hover_detail_lbl.text = "无法建造：%s" % str(check["reason"])
@@ -1138,8 +1223,15 @@ func _refresh_hover_tooltip() -> void:
 		_hover_title_lbl.text = "%s [%d,%d]" % [str(summary["title"]), cell.x, cell.y]
 		_hover_detail_lbl.text = str(summary["detail"])
 		_hover_detail_lbl.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
-		if int(summary["tile_id"]) == WarehouseGrid.TileType.SHELF:
+		var tid := int(summary["tile_id"])
+		if tid == WarehouseGrid.TileType.SHELF:
 			_hover_hint_lbl.text = "左键：切换专放品类 | 右键：拆除（返还 +%dG）" % int(summary["refund"])
+			_hover_hint_lbl.visible = true
+		elif tid == WarehouseGrid.TileType.SORTER:
+			_hover_hint_lbl.text = "左键：切换分流模式 | R：旋转 | 右键：拆除（+%dG）" % int(summary["refund"])
+			_hover_hint_lbl.visible = true
+		elif tid == WarehouseGrid.TileType.CONVEYOR:
+			_hover_hint_lbl.text = "左键/R：旋转方向 | 右键：拆除（+%dG）" % int(summary["refund"])
 			_hover_hint_lbl.visible = true
 		elif bool(summary["demolishable"]):
 			_hover_hint_lbl.text = "右键：拆除（返还 +%dG）" % int(summary["refund"])
@@ -1205,9 +1297,10 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	_btn_pause.icon = _ui_tex.get("ico_play") if sim.paused else _ui_tex.get("ico_pause")
 	_apply_button_theme(_btn_pause, "yellow" if sim.paused else "grey")
 
-	if _btn_buy_agv != null:
-		var can_afford_agv := sim.gold >= sim.get_agv_cost() and sim.agvs.size() < sim.get_agv_max_count() and not sim.game_over
-		_btn_buy_agv.disabled = not can_afford_agv
+	for tid in _agv_buy_buttons.keys():
+		var btn: Button = _agv_buy_buttons[tid]
+		var can_afford := sim.gold >= sim.get_agv_cost(str(tid)) and sim.agvs.size() < sim.get_agv_max_count() and not sim.game_over
+		btn.disabled = not can_afford
 
 	if _order_header_label != null:
 		_order_header_label.text = "订单队列 (%d)" % sim.orders.size()
@@ -1215,11 +1308,19 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	if _stats_visible and _stats_kpi_lbl != null and rebuild_orders:
 		var a := sim.get_analytics_summary()
 		var led: Dictionary = a["ledger"]
-		_stats_kpi_lbl.text = "出单速率：%.1f 单/分\nAGV 利用率：%.0f%%\n货架周转：%.2f 次/储位（取货 %d）\n路径避让：让行 %d · 绕行 %d · 补能 %d 次" % [
+		var tc := sim.get_agv_type_counts()
+		_stats_kpi_lbl.text = "出单速率：%.1f 单/分 | 利用率：%.0f%%\n车队构成：标%d · 速%d · 重%d（批量%d次）\n传送带：在途%d · 直达%d · 分流%d · 协同%d\n周转：%.2f · 避让%d/%d · 补能%d次" % [
 			float(a["orders_per_min"]),
 			float(a["agv_utilization_pct"]),
+			int(tc.get("standard", 0)),
+			int(tc.get("fast", 0)),
+			int(tc.get("heavy", 0)),
+			int(a.get("heavy_batch_trips", 0)),
+			int(a.get("conveyor_items_active", 0)),
+			int(a.get("conveyor_delivered", 0)),
+			int(a.get("sorter_routed", 0)),
+			int(a.get("conveyor_agv_pickups", 0)),
 			float(a["shelf_turnover"]),
-			int(a["shelf_picks_total"]),
 			int(a["avoidance_yields"]),
 			int(a["avoidance_repaths"]),
 			int(a["charges_completed"]),
@@ -1300,6 +1401,8 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 						st_tag = "打包 %d%%" % int(round(float(order.get("pack_progress", 0.0)) * 100.0))
 					"packed":
 						st_tag = "待发运"
+					"on_conveyor":
+						st_tag = "输送中"
 					"delivering":
 						st_tag = "送出库"
 				var urg_prefix := "急·" if urgent else ""
