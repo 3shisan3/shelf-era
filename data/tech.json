@@ -1,0 +1,142 @@
+{
+  "branches": [
+    {
+      "id": "logistics",
+      "name": "物流自动化",
+      "color": "#38bdf8",
+      "icon": "conveyor_icon",
+      "desc": "传送、分拣与打包效率"
+    },
+    {
+      "id": "power",
+      "name": "电池快充",
+      "color": "#34d399",
+      "icon": "charger_icon",
+      "desc": "续航、充电与能耗优化"
+    },
+    {
+      "id": "ai",
+      "name": "AI 调度",
+      "color": "#c084fc",
+      "icon": "ico_stats",
+      "desc": "车队速度与全局调度"
+    },
+    {
+      "id": "space",
+      "name": "仓储空间",
+      "color": "#fbbf24",
+      "icon": "shelf_icon",
+      "desc": "储位密度与扩建成本"
+    }
+  ],
+  "techs": [
+    {
+      "id": "belt_drive",
+      "branch": "logistics",
+      "name": "高速皮带",
+      "desc": "全仓传送带与分拣线速度 +18%",
+      "cost": 150,
+      "requires": "",
+      "effects": { "belt_speed_mult": 0.18 }
+    },
+    {
+      "id": "sorter_logic",
+      "branch": "logistics",
+      "name": "分拣增益",
+      "desc": "分拣口再提速 15%，分流更顺滑",
+      "cost": 220,
+      "requires": "belt_drive",
+      "effects": { "belt_speed_mult": 0.15 }
+    },
+    {
+      "id": "parallel_pack",
+      "branch": "logistics",
+      "name": "并行打包",
+      "desc": "拣货站打包速率 +20%",
+      "cost": 300,
+      "requires": "sorter_logic",
+      "effects": { "pack_speed_mult": 0.20 }
+    },
+    {
+      "id": "dense_cell",
+      "branch": "power",
+      "name": "高密电芯",
+      "desc": "全车队电池容量 +20%",
+      "cost": 140,
+      "requires": "",
+      "effects": { "battery_mult": 0.20 }
+    },
+    {
+      "id": "fast_charge",
+      "branch": "power",
+      "name": "极速快充",
+      "desc": "充电桩速率 +25%",
+      "cost": 210,
+      "requires": "dense_cell",
+      "effects": { "charge_mult": 0.25 }
+    },
+    {
+      "id": "eco_drive",
+      "branch": "power",
+      "name": "能耗优化",
+      "desc": "行驶与搬运耗电 -15%",
+      "cost": 300,
+      "requires": "fast_charge",
+      "effects": { "drain_reduction": 0.15 }
+    },
+    {
+      "id": "dispatch_warm",
+      "branch": "ai",
+      "name": "调度预热",
+      "desc": "全车队移动速度 +8%",
+      "cost": 180,
+      "requires": "",
+      "effects": { "agv_speed_mult": 0.08 }
+    },
+    {
+      "id": "traffic_predict",
+      "branch": "ai",
+      "name": "拥堵预测",
+      "desc": "再提速 7%，拥堵路口更少停顿",
+      "cost": 260,
+      "requires": "dispatch_warm",
+      "effects": { "agv_speed_mult": 0.07 }
+    },
+    {
+      "id": "global_opt",
+      "branch": "ai",
+      "name": "全局最优",
+      "desc": "车队速度再 +10%，调度响应更快",
+      "cost": 340,
+      "requires": "traffic_predict",
+      "effects": { "agv_speed_mult": 0.10 }
+    },
+    {
+      "id": "high_rack",
+      "branch": "space",
+      "name": "立体货架",
+      "desc": "每座货架 +1 储位",
+      "cost": 160,
+      "requires": "",
+      "effects": { "shelf_slots": 1 }
+    },
+    {
+      "id": "expand_subsidy",
+      "branch": "space",
+      "name": "扩建补贴",
+      "desc": "仓储扩建区解锁费用 -30%",
+      "cost": 200,
+      "requires": "high_rack",
+      "effects": { "expand_discount": 0.30 }
+    },
+    {
+      "id": "space_fold",
+      "branch": "space",
+      "name": "空间压缩",
+      "desc": "每座货架再 +2 储位",
+      "cost": 320,
+      "requires": "expand_subsidy",
+      "effects": { "shelf_slots": 2 }
+    }
+  ]
+}

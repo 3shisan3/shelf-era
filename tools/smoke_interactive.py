@@ -51,6 +51,11 @@ def main() -> int:
         default="",
         help="Optional PNG captured after an in-game peak event banner appears",
     )
+    parser.add_argument(
+        "--tech-screenshot",
+        default="",
+        help="Optional PNG captured with the M3-1 tech tree panel open",
+    )
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(os.path.abspath(args.screenshot)), exist_ok=True)
@@ -58,6 +63,8 @@ def main() -> int:
         os.makedirs(os.path.dirname(os.path.abspath(args.pause_screenshot)), exist_ok=True)
     if args.event_screenshot:
         os.makedirs(os.path.dirname(os.path.abspath(args.event_screenshot)), exist_ok=True)
+    if args.tech_screenshot:
+        os.makedirs(os.path.dirname(os.path.abspath(args.tech_screenshot)), exist_ok=True)
 
     port = find_free_port()
     srv = subprocess.Popen(
@@ -193,9 +200,19 @@ def main() -> int:
 
                 page.screenshot(path=args.screenshot)
 
+                # 4b. M3-1: Switch to the tech tree panel (K) and capture it
+                if args.tech_screenshot:
+                    page.keyboard.press("KeyK")
+                    page.wait_for_timeout(450)
+                    page.screenshot(path=args.tech_screenshot)
+                    print(f"Tech screenshot: {args.tech_screenshot} ({os.path.getsize(args.tech_screenshot)} bytes)")
+                    page.keyboard.press("KeyK")
+                    page.wait_for_timeout(200)
+
                 # 5. M2-6: Close the upgrade panel, keep running and capture the peak event banner
                 if args.event_screenshot:
-                    page.keyboard.press("KeyU")
+                    if not args.tech_screenshot:
+                        page.keyboard.press("KeyU")
                     page.wait_for_timeout(200)
                     page.keyboard.press("KeyF")  # ensure 2x
                     page.wait_for_timeout(9000)

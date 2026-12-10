@@ -80,6 +80,10 @@ var events_succeeded_total: int = 0
 var event_bonus_earned_total: int = 0
 var last_event_summary: String = ""
 
+# M3-1: Tech tree research (4 branches, >=12 techs)
+var tech_unlocked: Dictionary = {}         # tech_id -> true
+var tech_researched_total: int = 0
+
 # M1-6: Gold economy & operating ledger
 var ledger: Dictionary = {}
 var ledger_entries: Array[Dictionary] = []
@@ -197,6 +201,8 @@ func reset() -> void:
 	events_succeeded_total = 0
 	event_bonus_earned_total = 0
 	last_event_summary = ""
+	tech_unlocked.clear()
+	tech_researched_total = 0
 	ledger = {
 		"order_income": 0,
 		"event_income": 0,
@@ -526,7 +532,7 @@ func get_building_capacity(building_key: String) -> int:
 	if building_key == "shelf":
 		var lv := get_upgrade_level("shelf_capacity")
 		var bonus := int(get_upgrade_cfg("shelf_capacity").get("bonus_slots_per_level", 2))
-		return base_cap + lv * bonus
+		return base_cap + lv * bonus + int(get_tech_effect("shelf_slots"))
 	if building_key == "pick_station":
 		var lv := get_upgrade_level("pick_speed")
 		var from_lv := int(get_upgrade_cfg("pick_speed").get("extra_slots_from_level", 2))
@@ -536,15 +542,18 @@ func get_building_capacity(building_key: String) -> int:
 
 
 func get_conveyor_speed(tile_type: int = WarehouseGrid.TileType.CONVEYOR) -> float:
+	var base := 1.85
 	if tile_type == WarehouseGrid.TileType.SORTER:
-		return float(get_building_cfg("sorter").get("belt_speed_cells_per_sec", 2.2))
-	return float(get_building_cfg("conveyor").get("belt_speed_cells_per_sec", 1.85))
+		base = float(get_building_cfg("sorter").get("belt_speed_cells_per_sec", 2.2))
+	else:
+		base = float(get_building_cfg("conveyor").get("belt_speed_cells_per_sec", 1.85))
+	return base * (1.0 + get_tech_effect("belt_speed_mult"))
 
 
 func get_pick_pack_speed_mult() -> float:
 	var lv := get_upgrade_level("pick_speed")
 	var step := float(get_upgrade_cfg("pick_speed").get("speed_bonus_per_level", 0.25))
-	return 1.0 + float(lv) * step
+	return (1.0 + float(lv) * step) * (1.0 + get_tech_effect("pack_speed_mult"))
 
 
 func get_pick_pack_duration() -> float:
@@ -555,19 +564,19 @@ func get_pick_pack_duration() -> float:
 func get_agv_speed_mult() -> float:
 	var lv := get_upgrade_level("agv_speed")
 	var step := float(get_upgrade_cfg("agv_speed").get("speed_bonus_per_level", 0.15))
-	return 1.0 + float(lv) * step
+	return (1.0 + float(lv) * step) * (1.0 + get_tech_effect("agv_speed_mult"))
 
 
 func get_agv_battery_mult() -> float:
 	var lv := get_upgrade_level("agv_battery")
 	var step := float(get_upgrade_cfg("agv_battery").get("battery_bonus_per_level", 0.25))
-	return 1.0 + float(lv) * step
+	return (1.0 + float(lv) * step) * (1.0 + get_tech_effect("battery_mult"))
 
 
 func get_charger_rate_mult() -> float:
 	var lv := get_upgrade_level("agv_battery")
 	var step := float(get_upgrade_cfg("agv_battery").get("charge_rate_bonus_per_level", 0.20))
-	return 1.0 + float(lv) * step
+	return (1.0 + float(lv) * step) * (1.0 + get_tech_effect("charge_mult"))
 
 
 func get_inbound_replenish_interval() -> float:
@@ -760,6 +769,14 @@ func get_expansion_zone_at_cell(cell: Vector2i) -> Dictionary:
 	return {}
 
 
+func get_expansion_cost(zone_id: String) -> int:
+	for z in expansion_zones:
+		if str(z["id"]) == zone_id:
+			var disc := clampf(get_tech_effect("expand_discount"), 0.0, 0.8)
+			return maxi(1, int(round(float(z["cost"]) * (1.0 - disc))))
+	return 0
+
+
 func can_unlock_expansion(zone_id: String) -> Dictionary:
 	if game_over:
 		return {"ok": false, "reason": "本局已结束"}
@@ -767,7 +784,7 @@ func can_unlock_expansion(zone_id: String) -> Dictionary:
 		if str(z["id"]) == zone_id:
 			if bool(z["unlocked"]):
 				return {"ok": false, "reason": "该扩建区已解锁"}
-			var cost := int(z["cost"])
+			var cost := get_expansion_cost(zone_id)
 			if gold < cost:
 				return {"ok": false, "reason": "金币不足（需 %dG）" % cost}
 			return {"ok": true, "reason": "", "cost": cost, "zone": z}
@@ -796,6 +813,82 @@ func try_unlock_expansion(zone_id: String) -> Dictionary:
 	var center_cell := Vector2i(r.position.x + r.size.x / 2, r.position.y + r.size.y / 2)
 	_add_float_text(grid.cell_to_world(center_cell), "已解锁 %s -%dG" % [str(z["name"]), cost], Color(0.35, 0.96, 0.68))
 	return {"ok": true, "reason": "", "cost": cost, "cells": unlocked_cells, "name": str(z["name"])}
+
+
+# --- M3-1: Tech Tree Research API ---
+
+func get_tech_branches() -> Array:
+	var tech_cfg: Dictionary = config.get("tech", {})
+	var raw: Variant = tech_cfg.get("branches", [])
+	return raw if typeof(raw) == TYPE_ARRAY else []
+
+
+func get_branch_tech_ids(branch_id: String) -> Array[String]:
+	var out: Array[String] = []
+	for t in config.get("tech", {}).get("techs", []):
+		if typeof(t) == TYPE_DICTIONARY and str(t.get("branch", "")) == branch_id:
+			out.append(str(t.get("id", "")))
+	return out
+
+
+func get_tech_entry(tech_id: String) -> Dictionary:
+	for t in config.get("tech", {}).get("techs", []):
+		if typeof(t) == TYPE_DICTIONARY and str(t.get("id", "")) == tech_id:
+			return t
+	return {}
+
+
+func is_tech_unlocked(tech_id: String) -> bool:
+	return bool(tech_unlocked.get(tech_id, false))
+
+
+func get_tech_effect(key: String) -> float:
+	var total := 0.0
+	for tid in tech_unlocked.keys():
+		if not bool(tech_unlocked[tid]):
+			continue
+		var eff: Dictionary = get_tech_entry(str(tid)).get("effects", {})
+		total += float(eff.get(key, 0.0))
+	return total
+
+
+func can_research_tech(tech_id: String) -> Dictionary:
+	if game_over:
+		return {"ok": false, "reason": "本局已结束"}
+	var t: Dictionary = get_tech_entry(tech_id)
+	if t.is_empty():
+		return {"ok": false, "reason": "未知科技"}
+	if is_tech_unlocked(tech_id):
+		return {"ok": false, "reason": "该科技已研发"}
+	var req := str(t.get("requires", ""))
+	if req != "" and not is_tech_unlocked(req):
+		var rname := str(get_tech_entry(req).get("name", req))
+		return {"ok": false, "reason": "需先研发「%s」" % rname}
+	var cost := int(t.get("cost", 0))
+	if gold < cost:
+		return {"ok": false, "reason": "金币不足（需 %dG）" % cost}
+	return {"ok": true, "reason": "", "cost": cost}
+
+
+func try_research_tech(tech_id: String) -> Dictionary:
+	var check := can_research_tech(tech_id)
+	if not bool(check["ok"]):
+		return check
+	var t: Dictionary = get_tech_entry(tech_id)
+	var cost := int(check["cost"])
+	gold -= cost
+	tech_unlocked[tech_id] = true
+	tech_researched_total += 1
+	_record_ledger("upgrade_expense", -cost, "研发%s" % str(t.get("name", tech_id)))
+	if tech_id == "dense_cell" or tech_id == "fast_charge":
+		for agv in agvs:
+			var new_max := get_agv_battery_max(str(agv.get("type", "standard")))
+			agv["battery_max"] = new_max
+			agv["battery"] = minf(new_max, float(agv.get("battery", new_max)))
+	events.append("upgrade")
+	_add_float_text(grid.get_world_size() * 0.5, "研发完成：%s -%dG" % [str(t.get("name", tech_id)), cost], Color(0.66, 0.86, 1.0))
+	_dispatch_tasks()
+	return {"ok": true, "reason": "", "cost": cost, "name": str(t.get("name", tech_id))}
 
 
 # --- M2-5: Order Types Helpers ---
@@ -3417,7 +3510,8 @@ func _try_sidestep_agv(agv: Dictionary, avoid_cell: Vector2i) -> bool:
 
 
 func _drain_agv_battery(agv: Dictionary, rate_per_sec: float, dt: float) -> void:
-	var bat := maxf(0.0, float(agv.get("battery", 100.0)) - rate_per_sec * dt)
+	var drain_mult := maxf(0.25, 1.0 - get_tech_effect("drain_reduction"))
+	var bat := maxf(0.0, float(agv.get("battery", 100.0)) - rate_per_sec * drain_mult * dt)
 	agv["battery"] = bat
 	if bat <= 0.001 and not bool(agv.get("battery_depleted_alerted", false)):
 		agv["battery_depleted_alerted"] = true

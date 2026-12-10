@@ -146,6 +146,20 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		warnings.append("Events section missing; using defaults.")
 	var events_cfg := _validate_events(ev_raw, defaults["events"], warnings)
 
+	# 4d. Tech tree (M3-1: external file or inline)
+	var tech_raw: Dictionary = {}
+	if files_cfg.has("tech"):
+		var t_path := str(files_cfg["tech"])
+		var t_res := _read_json_dict(t_path)
+		if bool(t_res["ok"]):
+			tech_raw = t_res["data"]
+		else:
+			used_fallback = true
+			warnings.append("Tech fallback (%s): %s" % [t_path, str(t_res["error"])])
+	elif typeof(root_cfg.get("tech")) == TYPE_DICTIONARY:
+		tech_raw = root_cfg["tech"]
+	var tech_cfg := _validate_tech(tech_raw, warnings)
+
 	# 5. Map layout + grid (external map file or inline)
 	var map_raw: Dictionary = {}
 	var map_path := map_override_path if map_override_path != "" else str(files_cfg.get("default_map", ""))
@@ -189,6 +203,7 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"upgrades": upgrades_res["upgrades"],
 		"upgrade_order": upgrades_res["order"],
 		"events": events_cfg,
+		"tech": tech_cfg,
 		"initial_layout": validated_map["initial_layout"],
 	}
 
@@ -539,6 +554,71 @@ static func _validate_events(raw: Dictionary, def_e: Dictionary, warnings: Array
 		"cycle_order": cycle_order,
 		"types": types_out,
 	}
+
+
+static func _validate_tech(raw: Dictionary, warnings: Array[String]) -> Dictionary:
+	var branches_out: Array = []
+	var branch_ids: Dictionary = {}
+	var raw_branches: Variant = raw.get("branches", [])
+	if typeof(raw_branches) == TYPE_ARRAY:
+		for b in raw_branches:
+			if typeof(b) != TYPE_DICTIONARY:
+				continue
+			var bid := str(b.get("id", ""))
+			if bid == "" or branch_ids.has(bid):
+				if bid != "":
+					warnings.append("Duplicate/invalid tech branch '%s'" % bid)
+				continue
+			branch_ids[bid] = true
+			branches_out.append({
+				"id": bid,
+				"name": str(b.get("name", bid)),
+				"color": str(b.get("color", "#38bdf8")),
+				"icon": str(b.get("icon", "ico_upgrade")),
+				"desc": str(b.get("desc", "")),
+			})
+
+	var techs_out: Array = []
+	var seen: Dictionary = {}
+	var raw_techs: Variant = raw.get("techs", [])
+	if typeof(raw_techs) == TYPE_ARRAY:
+		for t in raw_techs:
+			if typeof(t) != TYPE_DICTIONARY:
+				continue
+			var tid := str(t.get("id", ""))
+			if tid == "" or seen.has(tid):
+				if tid != "":
+					warnings.append("Duplicate/invalid tech '%s'" % tid)
+				continue
+			var bid := str(t.get("branch", ""))
+			if not branch_ids.has(bid):
+				warnings.append("Tech '%s' has unknown branch '%s'" % [tid, bid])
+				continue
+			var effects_raw: Dictionary = t.get("effects", {}) if typeof(t.get("effects")) == TYPE_DICTIONARY else {}
+			var effects: Dictionary = {}
+			for ek in effects_raw.keys():
+				var ev: Variant = effects_raw[ek]
+				if typeof(ev) == TYPE_INT or typeof(ev) == TYPE_FLOAT:
+					effects[str(ek)] = float(ev)
+			techs_out.append({
+				"id": tid,
+				"branch": bid,
+				"name": str(t.get("name", tid)),
+				"desc": str(t.get("desc", "")),
+				"cost": _valid_int(t, "cost", 150, 0, 100000, warnings),
+				"requires": str(t.get("requires", "")),
+				"effects": effects,
+			})
+			seen[tid] = true
+
+	# Drop dangling prerequisites so a bad table can never soft-lock the branch
+	for t in techs_out:
+		var req := str(t.get("requires", ""))
+		if req != "" and not seen.has(req):
+			warnings.append("Tech '%s' prerequisite '%s' missing; cleared" % [str(t.get("id", "")), req])
+			t["requires"] = ""
+
+	return {"branches": branches_out, "techs": techs_out}
 
 
 static func _validate_point_list(raw_list: Variant, w: int, h: int, label: String, warnings: Array[String]) -> Array:

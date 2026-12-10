@@ -14,6 +14,7 @@ var _build_dir: int = 0
 var _orders_collapsed: bool = false
 var _stats_visible: bool = false
 var _upgrades_visible: bool = false
+var _tech_visible: bool = false
 var _toast_timer: float = 0.0
 var _alert_timer: float = 0.0
 var _hud_order_timer: float = 0.0
@@ -46,6 +47,7 @@ var _btn_map: Button
 var _btn_rotate: Button
 var _agv_buy_buttons: Dictionary = {} # type_id -> Button
 var _btn_upgrades: Button
+var _btn_tech: Button
 var _btn_stats: Button
 var _btn_heatmap: Button
 
@@ -53,6 +55,10 @@ var _upgrade_panel: PanelContainer
 var _upgrade_list_box: VBoxContainer
 var _upgrade_rows: Dictionary = {} # upgrade_id -> {lvl_lbl, eff_lbl, btn}
 var _expansion_rows: Dictionary = {} # zone_id -> {info_lbl, btn, ico}
+
+var _tech_panel: PanelContainer
+var _tech_list_box: VBoxContainer
+var _tech_rows: Dictionary = {} # tech_id -> {btn, info_lbl}
 
 var _event_panel: PanelContainer
 var _event_icon: TextureRect
@@ -461,6 +467,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_toggle_orders_collapsed()
 			KEY_U:
 				_on_toggle_upgrades_panel()
+			KEY_K:
+				_on_toggle_tech_panel()
 			KEY_T:
 				_on_toggle_stats_panel()
 			KEY_H:
@@ -564,6 +572,12 @@ func _on_toggle_stats_panel() -> void:
 			_upgrade_panel.visible = false
 		if _btn_upgrades != null:
 			_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _stats_visible and _tech_visible:
+		_tech_visible = false
+		if _tech_panel != null:
+			_tech_panel.visible = false
+		if _btn_tech != null:
+			_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _stats_panel != null:
 		_stats_panel.visible = _stats_visible
@@ -580,6 +594,12 @@ func _on_toggle_upgrades_panel() -> void:
 			_stats_panel.visible = false
 		if _btn_stats != null:
 			_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _upgrades_visible and _tech_visible:
+		_tech_visible = false
+		if _tech_panel != null:
+			_tech_panel.visible = false
+		if _btn_tech != null:
+			_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _upgrade_panel != null:
 		_upgrade_panel.visible = _upgrades_visible
@@ -610,6 +630,41 @@ func _on_unlock_expansion(zone_id: String) -> void:
 	else:
 		sfx.play("error")
 		_show_toast(str(res.get("reason", "无法解锁")))
+	_refresh_hud(true)
+
+
+func _on_toggle_tech_panel() -> void:
+	_tech_visible = not _tech_visible
+	if _tech_visible and _upgrades_visible:
+		_upgrades_visible = false
+		if _upgrade_panel != null:
+			_upgrade_panel.visible = false
+		if _btn_upgrades != null:
+			_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _tech_visible and _stats_visible:
+		_stats_visible = false
+		if _stats_panel != null:
+			_stats_panel.visible = false
+		if _btn_stats != null:
+			_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
+	sfx.play("click", -9.0)
+	if _tech_panel != null:
+		_tech_panel.visible = _tech_visible
+	if _btn_tech != null:
+		_apply_button_theme(_btn_tech, "yellow" if _tech_visible else "grey", Color(0.12, 0.10, 0.04) if _tech_visible else Color(0.10, 0.14, 0.20), true, true)
+	_rebuild_tech_panel_rows()
+	_refresh_hud(true)
+
+
+func _on_research_tech(tech_id: String) -> void:
+	var res := sim.try_research_tech(tech_id)
+	if bool(res.get("ok", false)):
+		_show_toast("研发完成：%s（-%dG）" % [str(res["name"]), int(res["cost"])])
+	else:
+		sfx.play("error")
+		_show_toast(str(res.get("reason", "无法研发")))
+	_rebuild_tech_panel_rows()
+	_refresh_upgrade_panel()
 	_refresh_hud(true)
 
 
@@ -659,6 +714,8 @@ func _on_restart() -> void:
 	_center_camera()
 	_refresh_speed_buttons()
 	_rebuild_upgrade_panel_rows()
+	if _tech_visible:
+		_rebuild_tech_panel_rows()
 	_refresh_hud(true)
 	_show_toast("仓储班次已重置")
 
@@ -1081,6 +1138,59 @@ func _build_hud() -> void:
 	upg_scroll.add_child(_upgrade_list_box)
 	_rebuild_upgrade_panel_rows()
 
+	# --- LEFT TECH TREE PANEL (M3-1, toggle with K) ---
+	_tech_panel = PanelContainer.new()
+	_tech_panel.name = "TechPanel"
+	_tech_panel.anchor_left = 0.0
+	_tech_panel.anchor_right = 0.0
+	_tech_panel.anchor_top = 0.0
+	_tech_panel.anchor_bottom = 0.0
+	_tech_panel.offset_left = 10
+	_tech_panel.offset_right = 318
+	_tech_panel.offset_top = TOP_BAR_H + 8
+	_tech_panel.offset_bottom = 636
+	_tech_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_tech_panel.visible = false
+	_tech_panel.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.09, 0.13, 0.20, 0.95), 14, 14, 14, 14, 12, 10)
+	)
+	_hud_root.add_child(_tech_panel)
+
+	var tech_outer := VBoxContainer.new()
+	tech_outer.add_theme_constant_override("separation", 6)
+	_tech_panel.add_child(tech_outer)
+
+	var tech_hdr := HBoxContainer.new()
+	tech_hdr.add_theme_constant_override("separation", 6)
+	tech_outer.add_child(tech_hdr)
+	tech_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_star"), 18, Color(0.98, 0.84, 0.42)))
+
+	var tech_title := Label.new()
+	tech_title.text = "科技树研发 (K)"
+	tech_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tech_title.add_theme_font_size_override("font_size", 14)
+	tech_title.add_theme_color_override("font_color", Color(0.98, 0.90, 0.66))
+	tech_hdr.add_child(tech_title)
+
+	var btn_close_tech := Button.new()
+	btn_close_tech.text = "×"
+	_apply_button_theme(btn_close_tech, "grey")
+	btn_close_tech.custom_minimum_size = Vector2(28, 24)
+	btn_close_tech.pressed.connect(_on_toggle_tech_panel)
+	tech_hdr.add_child(btn_close_tech)
+
+	var tech_scroll := ScrollContainer.new()
+	tech_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tech_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tech_outer.add_child(tech_scroll)
+
+	_tech_list_box = VBoxContainer.new()
+	_tech_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tech_list_box.add_theme_constant_override("separation", 5)
+	tech_scroll.add_child(_tech_list_box)
+	_rebuild_tech_panel_rows()
+
 	# --- BOTTOM BUILD BAR ---
 	var bottom_panel := PanelContainer.new()
 	bottom_panel.name = "BottomBar"
@@ -1163,6 +1273,15 @@ func _build_hud() -> void:
 	_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_upgrades.pressed.connect(_on_toggle_upgrades_panel)
 	bottom_row.add_child(_btn_upgrades)
+
+	_btn_tech = Button.new()
+	_btn_tech.name = "BtnTech"
+	_btn_tech.text = "[K]研发"
+	_btn_tech.icon = _ui_tex.get("ico_star")
+	_btn_tech.tooltip_text = "打开 / 关闭科技树研发面板 (K)：4 大分支 12 项科技，解锁即时生效"
+	_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
+	_btn_tech.pressed.connect(_on_toggle_tech_panel)
+	bottom_row.add_child(_btn_tech)
 
 	_btn_stats = Button.new()
 	_btn_stats.name = "BtnStats"
@@ -1568,6 +1687,7 @@ func _refresh_upgrade_panel() -> void:
 		var row_ref: Dictionary = _expansion_rows[zid]
 		var unlocked := bool(z.get("unlocked", false))
 		var cost := int(z.get("cost", 180))
+		cost = sim.get_expansion_cost(zid) if not unlocked else cost
 		var ico: TextureRect = row_ref["ico"]
 		var btn: Button = row_ref["btn"]
 		if unlocked:
@@ -1582,6 +1702,91 @@ func _refresh_upgrade_panel() -> void:
 			(row_ref["info_lbl"] as Label).text = str(z.get("desc", "扩建可建仓储区域"))
 			btn.text = "解锁%dG" % cost
 			btn.disabled = (sim.gold < cost) or sim.game_over
+
+
+func _rebuild_tech_panel_rows() -> void:
+	if _tech_list_box == null:
+		return
+	for child in _tech_list_box.get_children():
+		child.queue_free()
+	_tech_rows.clear()
+
+	for b in sim.get_tech_branches():
+		var bid := str(b.get("id", ""))
+		var bcol := Color.from_string(str(b.get("color", "#38bdf8")), Color(0.35, 0.85, 1.0))
+		var hdr := Label.new()
+		hdr.text = "%s · %s" % [str(b.get("name", bid)), str(b.get("desc", ""))]
+		hdr.add_theme_font_size_override("font_size", 12)
+		hdr.add_theme_color_override("font_color", bcol)
+		_tech_list_box.add_child(hdr)
+
+		for tid in sim.get_branch_tech_ids(bid):
+			var t: Dictionary = sim.get_tech_entry(tid)
+			var card := PanelContainer.new()
+			card.add_theme_stylebox_override("panel", _make_flat_style(Color(0.12, 0.17, 0.25, 0.94), Color(0.30, 0.38, 0.52, 0.85), 6, 7, 5))
+			_tech_list_box.add_child(card)
+
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 7)
+			card.add_child(row)
+
+			var ico_tex: Texture2D = _ui_tex.get(str(b.get("icon", "ico_star")), _ui_tex.get("ico_star"))
+			row.add_child(_make_icon_rect(ico_tex, 22, Color.WHITE))
+
+			var info := VBoxContainer.new()
+			info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			info.add_theme_constant_override("separation", 1)
+			row.add_child(info)
+
+			var name_lbl := Label.new()
+			name_lbl.text = str(t.get("name", tid))
+			name_lbl.add_theme_font_size_override("font_size", 12)
+			name_lbl.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
+			info.add_child(name_lbl)
+
+			var desc_lbl := Label.new()
+			desc_lbl.text = str(t.get("desc", ""))
+			desc_lbl.add_theme_font_size_override("font_size", 10)
+			desc_lbl.add_theme_color_override("font_color", Color(0.66, 0.82, 0.94))
+			desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			info.add_child(desc_lbl)
+
+			var btn := Button.new()
+			btn.name = "BtnTech_" + tid
+			btn.custom_minimum_size = Vector2(76, 30)
+			_apply_button_theme(btn, "blue", Color(0.97, 0.99, 1.0), true, true)
+			var cap_tid := tid
+			btn.pressed.connect(func() -> void: _on_research_tech(cap_tid))
+			row.add_child(btn)
+
+			_tech_rows[tid] = {"desc_lbl": desc_lbl, "btn": btn}
+
+	_refresh_tech_panel()
+
+
+func _refresh_tech_panel() -> void:
+	for tid in _tech_rows.keys():
+		var ref: Dictionary = _tech_rows[tid]
+		var t: Dictionary = sim.get_tech_entry(str(tid))
+		var btn: Button = ref["btn"]
+		var desc_lbl: Label = ref["desc_lbl"]
+		if sim.is_tech_unlocked(str(tid)):
+			btn.text = "已研发"
+			btn.disabled = true
+			btn.tooltip_text = str(t.get("desc", ""))
+			desc_lbl.add_theme_color_override("font_color", Color(0.40, 0.92, 0.64))
+		else:
+			var req := str(t.get("requires", ""))
+			var cost := int(t.get("cost", 0))
+			if req != "" and not sim.is_tech_unlocked(req):
+				var rname := str(sim.get_tech_entry(req).get("name", req))
+				btn.text = "需前置"
+				btn.disabled = true
+				btn.tooltip_text = "需先研发「%s」" % rname
+			else:
+				btn.text = "%dG" % cost
+				btn.disabled = (sim.gold < cost) or sim.game_over
+				btn.tooltip_text = "%s（%dG）" % [str(t.get("desc", "")), cost]
 
 
 func _refresh_event_banner() -> void:
@@ -1741,6 +1946,8 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		return
 
 	_lbl_gold.text = "%dG" % sim.gold
+	if _tech_visible:
+		_refresh_tech_panel()
 	_lbl_orders.text = "交付 %d" % sim.completed_orders
 	var rep_pct := sim.get_reputation_pct()
 	_lbl_rep.text = "信誉 %d%% (%d/%d)" % [rep_pct, sim.timeouts, sim.max_timeouts]

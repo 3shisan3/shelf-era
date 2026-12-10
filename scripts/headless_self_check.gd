@@ -586,6 +586,47 @@ func _initialize() -> void:
 	sim._deliver_order_unit(7703, ob2, false)
 	_assert(sim.event_orders_completed == 1 and sim.gold - pre_ev_gold == 135, "M2-6: Active rush event adds +25%% delivery bonus and counts progress (gold +%d)" % (sim.gold - pre_ev_gold))
 
+	# 17. M3-1: Tech tree research (4 branches, >=12 techs, prerequisites & instant effects)
+	sim.reset()
+	var branches := sim.get_tech_branches()
+	var tech_total := 0
+	var branch_ok := branches.size() >= 4
+	for b in branches:
+		var cnt := sim.get_branch_tech_ids(str(b.get("id", ""))).size()
+		tech_total += cnt
+		if cnt < 3:
+			branch_ok = false
+	_assert(branch_ok and tech_total >= 12, "M3-1: >= 4 branches x >= 3 techs loaded from data/tech.json (%d branches, %d techs)" % [branches.size(), tech_total])
+
+	sim.gold = 3000
+	var early := sim.can_research_tech("sorter_logic")
+	_assert(not bool(early["ok"]) and str(early["reason"]).contains("需先研发"), "M3-1: Tier-2 tech is gated by its prerequisite (%s)" % str(early["reason"]))
+	var belt_before := sim.get_conveyor_speed()
+	var r1 := sim.try_research_tech("belt_drive")
+	_assert(bool(r1["ok"]) and sim.gold == 2850 and sim.get_conveyor_speed() > belt_before and int(sim.ledger.get("upgrade_expense", 0)) == 150, "M3-1: Researching belt_drive deducts 150G and speeds up conveyors (%.2f -> %.2f)" % [belt_before, sim.get_conveyor_speed()])
+	_assert(not bool(sim.can_research_tech("belt_drive")["ok"]), "M3-1: Already-researched tech cannot be bought twice")
+
+	var cap_before := sim.get_building_capacity("shelf")
+	sim.try_research_tech("high_rack")
+	_assert(sim.get_building_capacity("shelf") == cap_before + 1, "M3-1: High-rack tech immediately adds +1 shelf slot (%d -> %d)" % [cap_before, sim.get_building_capacity("shelf")])
+
+	sim.gold = 99999
+	var loop_ok := true
+	for t in sim.config.get("tech", {}).get("techs", []):
+		var tid := str(t.get("id", ""))
+		if not sim.is_tech_unlocked(tid) and not bool(sim.try_research_tech(tid)["ok"]):
+			loop_ok = false
+	_assert(loop_ok and sim.tech_researched_total == tech_total, "M3-1: All %d techs researchable in prerequisite order (researched=%d)" % [tech_total, sim.tech_researched_total])
+	_assert(is_equal_approx(sim.get_tech_effect("belt_speed_mult"), 0.33) and is_equal_approx(sim.get_tech_effect("agv_speed_mult"), 0.25) and int(sim.get_tech_effect("shelf_slots")) == 3, "M3-1: Research bonuses stack into live getters (belt +33%, AGV +25%, shelf +3)")
+
+	var zone0: Dictionary = sim.expansion_zones[0]
+	var base_zone_cost := int(zone0["cost"])
+	_assert(sim.get_expansion_cost(str(zone0["id"])) < base_zone_cost, "M3-1: Expansion-subsidy tech lowers unlock cost (%dG -> %dG)" % [base_zone_cost, sim.get_expansion_cost(str(zone0["id"]))])
+	var drain_agv := sim.agvs[0]
+	var pre_bat := float(drain_agv["battery"])
+	sim._drain_agv_battery(drain_agv, 10.0, 1.0)
+	_assert(is_equal_approx(pre_bat - float(drain_agv["battery"]), 8.5), "M3-1: Eco-drive tech cuts battery drain by 15%% (10.0 -> %.1f per sec)" % (pre_bat - float(drain_agv["battery"])))
+
 	# 14. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time
 	sim.paused = true

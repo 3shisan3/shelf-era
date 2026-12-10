@@ -6,7 +6,8 @@
     "orders": "res://data/orders.json",
     "upgrades": "res://data/upgrades.json",
     "events": "res://data/events.json",
-    "default_map": "res://data/maps/starter_warehouse.json"
+    "default_map": "res://data/maps/starter_warehouse.json",
+    "tech": "res://data/tech.json"
   },
   "maps": [
     {
