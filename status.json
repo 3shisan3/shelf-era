@@ -9,11 +9,11 @@
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "pending",
+  "deploy_status": "ok",
   "next_step": "实现 M3-2 成就与里程碑目标系统：≥12 项成就、达成弹窗与持久记录（data/achievements.json）",
   "blocked": false,
   "blocked_reason": "",
   "shifts": 6,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-11T04:05:00+08:00"
+  "updated_at": "2026-12-11T04:09:00+08:00"
 }

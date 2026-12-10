@@ -20,8 +20,14 @@
 | 鼠标滚轮 | 缩放镜头 |
 | 鼠标左键 | 在网格放置当前选中的设施（货架 / 拣货站 / 充电桩） |
 | 鼠标右键 | 拆除鼠标所在格的可拆除设施（返还部分金币） |
-| 数字键 `1 / 2 / 3 / 4` | 切换选择模式 / 货架 / 拣货站 / 充电桩 |
-| `B` 键或点击「购买 AGV」 | 在入库口附近部署一台新的 AGV 机器人 |
+| 数字键 `1 / 2 / 3 / 4 / 5 / 6` | 货架 / 拣货站 / 充电桩 / 传送带 / 分拣口 / 检视模式 |
+| `R` / `Q` / `E` | 旋转传送带、分拣口铺设方向 |
+| `B` / `N` / `V` | 购买标准 AGV / 高速轻量 AGV / 重载托盘车 |
+| `U` | 设备升级与仓储扩建面板 |
+| `K` | 科技树研发面板（4 分支 12 项） |
+| `T` | 运营统计与收支账本 |
+| `H` | 通道热力视图 |
+| `G` | 切换仓库地图 |
 | `Space` | 暂停 / 恢复模拟（带暂停遮罩） |
 | `F` / `Tab` | 切换 `1x / 2x` 模拟倍速 |
 | `O` | 折叠 / 展开右侧订单面板 |
@@ -33,8 +39,11 @@
 - `data/config.json`：主入口与经济参数，指向各外部配置表
 - `data/buildings.json`：建筑费用、容量与可通行性
 - `data/agvs.json`：AGV 价格、移速、装卸耗时与上限
-- `data/orders.json`：订单刷新间隔、奖惩、时限与 SKU 列表
-- `data/maps/starter_warehouse.json`：仓库尺寸、码头与初始设施布局
+- `data/orders.json`：4 类订单（普通/加急/大宗/易碎温控）权重、时限、奖惩与 SKU 列表
+- `data/upgrades.json`：货架扩容 / 拣货提速 / AGV 提速 / 电池扩容的等级与成本曲线
+- `data/events.json`：大促爆单潮 / 检修禁行 / 急单冲刺的周期、时长与结算奖励
+- `data/tech.json`：4 大分支 12 项科技的研发成本、前置关系与即时增益
+- `data/maps/*.json`：3 张仓库地图的尺寸、码头、初始设施与扩建区布局
 
 ## 构建与导出（Godot 4.7.2）
 
@@ -45,13 +54,13 @@
 # 2. 本地 headless 启动自检（退出码 0、无脚本错误）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300
 
-# 3. 仓库逻辑与配置加载器 Headless 单元自检（M0-4 / M0-5）
+# 3. 仓库逻辑、升级/订单/事件/科技树 Headless 自检（139 项）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/headless_self_check.gd
 
 # 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Web"
 
-# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/倍速/折叠/暂停 + 0 报错校验）
+# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/事件 + 0 报错校验）
 python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png"
 ```
 
