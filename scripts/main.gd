@@ -60,6 +60,21 @@ var _tech_panel: PanelContainer
 var _tech_list_box: VBoxContainer
 var _tech_rows: Dictionary = {} # tech_id -> {btn, info_lbl}
 
+# M3-2: Achievements & milestones
+var ach: AchievementManager
+var _ach_visible: bool = false
+var _btn_ach: Button
+var _ach_panel: PanelContainer
+var _ach_list_box: VBoxContainer
+var _ach_rows: Dictionary = {} # achievement_id -> {prog, status, name, item}
+var _ach_header_lbl: Label
+var _ach_popup: PanelContainer
+var _ach_popup_name: Label
+var _ach_popup_desc: Label
+var _ach_popup_timer: float = 0.0
+var _ach_popup_queue: Array = []
+var _ach_check_timer: float = 0.0
+
 var _event_panel: PanelContainer
 var _event_icon: TextureRect
 var _event_title_lbl: Label
@@ -102,6 +117,10 @@ func _ready() -> void:
 	sfx = SfxPlayer.new()
 	sfx.name = "SfxPlayer"
 	add_child(sfx)
+
+	ach = AchievementManager.new()
+	ach.setup(sim.get_achievement_config())
+	ach.load_from_disk()
 
 	warehouse_view.sim = sim
 	warehouse_view.selected_tool = _selected_tool
@@ -320,6 +339,7 @@ func _process(delta: float) -> void:
 		_hud_order_timer = 0.25
 	_refresh_hud(rebuild_orders)
 	_refresh_hover_tooltip()
+	_tick_achievements(delta)
 
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
@@ -330,6 +350,68 @@ func _process(delta: float) -> void:
 		_alert_timer -= delta
 		if _alert_timer <= 0.0 and _alert_panel != null:
 			_alert_panel.visible = false
+
+
+func _tick_achievements(delta: float) -> void:
+	if ach == null:
+		return
+	_ach_check_timer -= delta
+	if _ach_check_timer <= 0.0:
+		_ach_check_timer = 0.5
+		var newly: Array = ach.check(sim.get_achievement_values())
+		for d in newly:
+			_ach_popup_queue.append(d)
+		if _ach_visible:
+			_refresh_ach_panel()
+		if not newly.is_empty():
+			_refresh_hud(false)
+
+	if _ach_popup_timer > 0.0:
+		_ach_popup_timer -= delta
+		if _ach_popup_timer <= 0.0 and _ach_popup != null:
+			_ach_popup.visible = false
+	if (_ach_popup == null or not _ach_popup.visible) and not _ach_popup_queue.is_empty():
+		_show_next_achievement_popup()
+
+
+func _show_next_achievement_popup() -> void:
+	if _ach_popup == null or _ach_popup_queue.is_empty():
+		return
+	var def: Dictionary = _ach_popup_queue.pop_front()
+	_ach_popup_name.text = "成就达成：%s" % str(def.get("name", "成就"))
+	_ach_popup_desc.text = str(def.get("desc", ""))
+	_ach_popup.visible = true
+	_ach_popup_timer = 3.2
+	sfx.play("event_reward", -5.0)
+
+
+func _on_toggle_ach_panel() -> void:
+	_ach_visible = not _ach_visible
+	if _ach_visible and _stats_visible:
+		_stats_visible = false
+		if _stats_panel != null:
+			_stats_panel.visible = false
+		if _btn_stats != null:
+			_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _ach_visible and _upgrades_visible:
+		_upgrades_visible = false
+		if _upgrade_panel != null:
+			_upgrade_panel.visible = false
+		if _btn_upgrades != null:
+			_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _ach_visible and _tech_visible:
+		_tech_visible = false
+		if _tech_panel != null:
+			_tech_panel.visible = false
+		if _btn_tech != null:
+			_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
+	sfx.play("click", -9.0)
+	if _ach_panel != null:
+		_ach_panel.visible = _ach_visible
+	if _btn_ach != null:
+		_apply_button_theme(_btn_ach, "yellow" if _ach_visible else "grey", Color(0.12, 0.10, 0.04) if _ach_visible else Color(0.10, 0.14, 0.20), true, true)
+	_rebuild_ach_panel_rows()
+	_refresh_hud(true)
 
 
 func _handle_camera_pan(delta: float) -> void:
@@ -367,6 +449,9 @@ func _is_over_hud(screen_pos: Vector2) -> bool:
 			return true
 	if _upgrade_panel != null and _upgrade_panel.visible:
 		if _upgrade_panel.get_global_rect().has_point(screen_pos):
+			return true
+	if _ach_panel != null and _ach_panel.visible:
+		if _ach_panel.get_global_rect().has_point(screen_pos):
 			return true
 	return false
 
@@ -469,6 +554,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_toggle_upgrades_panel()
 			KEY_K:
 				_on_toggle_tech_panel()
+			KEY_J:
+				_on_toggle_ach_panel()
 			KEY_T:
 				_on_toggle_stats_panel()
 			KEY_H:
@@ -578,6 +665,12 @@ func _on_toggle_stats_panel() -> void:
 			_tech_panel.visible = false
 		if _btn_tech != null:
 			_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _stats_visible and _ach_visible:
+		_ach_visible = false
+		if _ach_panel != null:
+			_ach_panel.visible = false
+		if _btn_ach != null:
+			_apply_button_theme(_btn_ach, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _stats_panel != null:
 		_stats_panel.visible = _stats_visible
@@ -600,6 +693,12 @@ func _on_toggle_upgrades_panel() -> void:
 			_tech_panel.visible = false
 		if _btn_tech != null:
 			_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _upgrades_visible and _ach_visible:
+		_ach_visible = false
+		if _ach_panel != null:
+			_ach_panel.visible = false
+		if _btn_ach != null:
+			_apply_button_theme(_btn_ach, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _upgrade_panel != null:
 		_upgrade_panel.visible = _upgrades_visible
@@ -647,6 +746,12 @@ func _on_toggle_tech_panel() -> void:
 			_stats_panel.visible = false
 		if _btn_stats != null:
 			_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
+	if _tech_visible and _ach_visible:
+		_ach_visible = false
+		if _ach_panel != null:
+			_ach_panel.visible = false
+		if _btn_ach != null:
+			_apply_button_theme(_btn_ach, "grey", Color(0.10, 0.14, 0.20), true, true)
 	sfx.play("click", -9.0)
 	if _tech_panel != null:
 		_tech_panel.visible = _tech_visible
@@ -716,6 +821,8 @@ func _on_restart() -> void:
 	_rebuild_upgrade_panel_rows()
 	if _tech_visible:
 		_rebuild_tech_panel_rows()
+	if _ach_visible:
+		_rebuild_ach_panel_rows()
 	_refresh_hud(true)
 	_show_toast("仓储班次已重置")
 
@@ -1191,6 +1298,59 @@ func _build_hud() -> void:
 	tech_scroll.add_child(_tech_list_box)
 	_rebuild_tech_panel_rows()
 
+	# --- LEFT ACHIEVEMENT PANEL (M3-2, toggle with J) ---
+	_ach_panel = PanelContainer.new()
+	_ach_panel.name = "AchievementPanel"
+	_ach_panel.anchor_left = 0.0
+	_ach_panel.anchor_right = 0.0
+	_ach_panel.anchor_top = 0.0
+	_ach_panel.anchor_bottom = 0.0
+	_ach_panel.offset_left = 10
+	_ach_panel.offset_right = 318
+	_ach_panel.offset_top = TOP_BAR_H + 8
+	_ach_panel.offset_bottom = 636
+	_ach_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ach_panel.visible = false
+	_ach_panel.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.09, 0.13, 0.20, 0.95), 14, 14, 14, 14, 12, 10)
+	)
+	_hud_root.add_child(_ach_panel)
+
+	var ach_outer := VBoxContainer.new()
+	ach_outer.add_theme_constant_override("separation", 6)
+	_ach_panel.add_child(ach_outer)
+
+	var ach_hdr := HBoxContainer.new()
+	ach_hdr.add_theme_constant_override("separation", 6)
+	ach_outer.add_child(ach_hdr)
+	ach_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_event_win"), 18, Color(0.98, 0.84, 0.42)))
+
+	_ach_header_lbl = Label.new()
+	_ach_header_lbl.text = "成就与里程碑 (J)"
+	_ach_header_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ach_header_lbl.add_theme_font_size_override("font_size", 14)
+	_ach_header_lbl.add_theme_color_override("font_color", Color(0.98, 0.90, 0.66))
+	ach_hdr.add_child(_ach_header_lbl)
+
+	var btn_close_ach := Button.new()
+	btn_close_ach.text = "×"
+	_apply_button_theme(btn_close_ach, "grey")
+	btn_close_ach.custom_minimum_size = Vector2(28, 24)
+	btn_close_ach.pressed.connect(_on_toggle_ach_panel)
+	ach_hdr.add_child(btn_close_ach)
+
+	var ach_scroll := ScrollContainer.new()
+	ach_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	ach_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	ach_outer.add_child(ach_scroll)
+
+	_ach_list_box = VBoxContainer.new()
+	_ach_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ach_list_box.add_theme_constant_override("separation", 5)
+	ach_scroll.add_child(_ach_list_box)
+	_rebuild_ach_panel_rows()
+
 	# --- BOTTOM BUILD BAR ---
 	var bottom_panel := PanelContainer.new()
 	bottom_panel.name = "BottomBar"
@@ -1282,6 +1442,15 @@ func _build_hud() -> void:
 	_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_tech.pressed.connect(_on_toggle_tech_panel)
 	bottom_row.add_child(_btn_tech)
+
+	_btn_ach = Button.new()
+	_btn_ach.name = "BtnAchievements"
+	_btn_ach.text = "[J]成就"
+	_btn_ach.icon = _ui_tex.get("ico_event_win")
+	_btn_ach.tooltip_text = "打开 / 关闭成就与里程碑面板 (J)：%d 项成就，达成弹窗并持久记录" % ach.total_count()
+	_apply_button_theme(_btn_ach, "grey", Color(0.10, 0.14, 0.20), true, true)
+	_btn_ach.pressed.connect(_on_toggle_ach_panel)
+	bottom_row.add_child(_btn_ach)
 
 	_btn_stats = Button.new()
 	_btn_stats.name = "BtnStats"
@@ -1508,6 +1677,49 @@ func _build_hud() -> void:
 	_apply_button_theme(go_btn, "green")
 	go_btn.pressed.connect(_on_restart)
 	go_box.add_child(go_btn)
+
+	# --- ACHIEVEMENT UNLOCK POPUP (M3-2, auto-hide, drawn above all HUD) ---
+	_ach_popup = PanelContainer.new()
+	_ach_popup.name = "AchievementPopup"
+	_ach_popup.anchor_left = 0.5
+	_ach_popup.anchor_right = 0.5
+	_ach_popup.anchor_top = 0.0
+	_ach_popup.anchor_bottom = 0.0
+	_ach_popup.offset_left = -218
+	_ach_popup.offset_right = 218
+	_ach_popup.offset_top = TOP_BAR_H + 14
+	_ach_popup.offset_bottom = TOP_BAR_H + 92
+	_ach_popup.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ach_popup.visible = false
+	_ach_popup.add_theme_stylebox_override(
+		"panel",
+		_make_flat_style(Color(0.16, 0.12, 0.04, 0.97), Color(0.99, 0.78, 0.26, 0.98), 10, 14, 8)
+	)
+	_hud_root.add_child(_ach_popup)
+
+	var ach_pop_row := HBoxContainer.new()
+	ach_pop_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ach_pop_row.add_theme_constant_override("separation", 10)
+	_ach_popup.add_child(ach_pop_row)
+	ach_pop_row.add_child(_make_icon_rect(_ui_tex.get("ico_event_win"), 40, Color(1.0, 0.86, 0.36)))
+
+	var ach_pop_info := VBoxContainer.new()
+	ach_pop_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ach_pop_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ach_pop_info.add_theme_constant_override("separation", 2)
+	ach_pop_row.add_child(ach_pop_info)
+
+	_ach_popup_name = Label.new()
+	_ach_popup_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ach_popup_name.add_theme_font_size_override("font_size", 15)
+	_ach_popup_name.add_theme_color_override("font_color", Color(1.0, 0.90, 0.52))
+	ach_pop_info.add_child(_ach_popup_name)
+
+	_ach_popup_desc = Label.new()
+	_ach_popup_desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ach_popup_desc.add_theme_font_size_override("font_size", 11)
+	_ach_popup_desc.add_theme_color_override("font_color", Color(0.94, 0.92, 0.84))
+	ach_pop_info.add_child(_ach_popup_desc)
 
 
 func _refresh_tool_buttons() -> void:
@@ -1787,6 +1999,120 @@ func _refresh_tech_panel() -> void:
 				btn.text = "%dG" % cost
 				btn.disabled = (sim.gold < cost) or sim.game_over
 				btn.tooltip_text = "%s（%dG）" % [str(t.get("desc", "")), cost]
+
+
+func _rebuild_ach_panel_rows() -> void:
+	if _ach_list_box == null or ach == null:
+		return
+	for child in _ach_list_box.get_children():
+		child.queue_free()
+	_ach_rows.clear()
+
+	for c in ach.categories:
+		var cid := str(c.get("id", ""))
+		var cat_items := ach.get_items_in_category(cid)
+		if cat_items.is_empty():
+			continue
+		var ccol := Color.from_string(str(c.get("color", "#fbbf24")), Color(0.98, 0.84, 0.42))
+
+		var cat_hdr := HBoxContainer.new()
+		cat_hdr.add_theme_constant_override("separation", 5)
+		_ach_list_box.add_child(cat_hdr)
+		var cat_ico: Texture2D = _ui_tex.get(str(c.get("icon", "ico_star")), _ui_tex.get("ico_star"))
+		cat_hdr.add_child(_make_icon_rect(cat_ico, 15, ccol))
+		var cat_lbl := Label.new()
+		cat_lbl.text = "%s · %s" % [str(c.get("name", cid)), str(c.get("desc", ""))]
+		cat_lbl.add_theme_font_size_override("font_size", 12)
+		cat_lbl.add_theme_color_override("font_color", ccol)
+		cat_hdr.add_child(cat_lbl)
+
+		for it in cat_items:
+			var aid := str(it.get("id", ""))
+			var card := PanelContainer.new()
+			card.add_theme_stylebox_override("panel", _make_flat_style(Color(0.12, 0.17, 0.25, 0.94), Color(0.30, 0.38, 0.52, 0.85), 6, 7, 5))
+			_ach_list_box.add_child(card)
+
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 7)
+			card.add_child(row)
+
+			var ico_tex: Texture2D = _ui_tex.get(str(it.get("icon", "ico_star")), _ui_tex.get("ico_star"))
+			row.add_child(_make_icon_rect(ico_tex, 22, Color.WHITE))
+
+			var info := VBoxContainer.new()
+			info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			info.add_theme_constant_override("separation", 1)
+			row.add_child(info)
+
+			var name_lbl := Label.new()
+			name_lbl.text = str(it.get("name", aid))
+			name_lbl.add_theme_font_size_override("font_size", 12)
+			name_lbl.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
+			info.add_child(name_lbl)
+
+			var desc_lbl := Label.new()
+			desc_lbl.text = str(it.get("desc", ""))
+			desc_lbl.add_theme_font_size_override("font_size", 10)
+			desc_lbl.add_theme_color_override("font_color", Color(0.66, 0.82, 0.94))
+			desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			info.add_child(desc_lbl)
+
+			var right := VBoxContainer.new()
+			right.custom_minimum_size = Vector2(66, 0)
+			right.alignment = BoxContainer.ALIGNMENT_CENTER
+			right.add_theme_constant_override("separation", 3)
+			row.add_child(right)
+
+			var status_lbl := Label.new()
+			status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			status_lbl.add_theme_font_size_override("font_size", 10)
+			status_lbl.add_theme_color_override("font_color", Color(0.70, 0.78, 0.88))
+			right.add_child(status_lbl)
+
+			var bar := ProgressBar.new()
+			bar.min_value = 0.0
+			bar.max_value = 1.0
+			bar.value = 0.0
+			bar.show_percentage = false
+			bar.custom_minimum_size = Vector2(66, 6)
+			bar.add_theme_stylebox_override("background", _make_flat_style(Color(0.08, 0.10, 0.14), Color(0.26, 0.30, 0.36), 3, 0, 0))
+			bar.add_theme_stylebox_override("fill", _make_flat_style(ccol, ccol.lightened(0.25), 3, 0, 0))
+			right.add_child(bar)
+
+			_ach_rows[aid] = {"item": it, "name": name_lbl, "status": status_lbl, "bar": bar, "color": ccol}
+
+	_refresh_ach_panel()
+
+
+func _refresh_ach_panel() -> void:
+	if ach == null:
+		return
+	if _ach_header_lbl != null:
+		_ach_header_lbl.text = "成就与里程碑 %d/%d (J)" % [ach.unlocked_count(), ach.total_count()]
+	if _ach_rows.is_empty():
+		return
+	var values := sim.get_achievement_values()
+	for aid in _ach_rows.keys():
+		var ref: Dictionary = _ach_rows[aid]
+		var item: Dictionary = ref["item"]
+		var p := ach.get_progress(item, values)
+		var status_lbl: Label = ref["status"]
+		var name_lbl: Label = ref["name"]
+		var bar: ProgressBar = ref["bar"]
+		var col: Color = ref["color"]
+		bar.value = float(p["pct"])
+		if bool(p["done"]):
+			status_lbl.text = "已达成"
+			status_lbl.tooltip_text = ach.get_unlock_date(str(aid))
+			status_lbl.add_theme_color_override("font_color", Color(0.42, 0.94, 0.62))
+			name_lbl.add_theme_color_override("font_color", Color(0.56, 0.96, 0.70))
+			bar.add_theme_stylebox_override("fill", _make_flat_style(Color(0.20, 0.72, 0.42), Color(0.40, 0.95, 0.62), 3, 0, 0))
+		else:
+			status_lbl.text = "%d/%d%s" % [int(p["current"]), int(p["target"]), str(item.get("unit", ""))]
+			status_lbl.tooltip_text = str(item.get("desc", ""))
+			status_lbl.add_theme_color_override("font_color", Color(0.70, 0.78, 0.88))
+			name_lbl.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
+			bar.add_theme_stylebox_override("fill", _make_flat_style(col, col.lightened(0.25), 3, 0, 0))
 
 
 func _refresh_event_banner() -> void:

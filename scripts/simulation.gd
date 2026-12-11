@@ -84,6 +84,15 @@ var last_event_summary: String = ""
 var tech_unlocked: Dictionary = {}         # tech_id -> true
 var tech_researched_total: int = 0
 
+# M3-2: Achievement telemetry (per-run; unlocked records persist via AchievementManager)
+var no_timeout_streak: int = 0
+var best_no_timeout_streak: int = 0
+var peak_agv_utilization_pct: float = 0.0
+var peak_gold: int = 0
+var peak_agv_count: int = 0
+var built_shelf_total: int = 0
+var built_conveyor_total: int = 0
+
 # M1-6: Gold economy & operating ledger
 var ledger: Dictionary = {}
 var ledger_entries: Array[Dictionary] = []
@@ -203,6 +212,13 @@ func reset() -> void:
 	last_event_summary = ""
 	tech_unlocked.clear()
 	tech_researched_total = 0
+	no_timeout_streak = 0
+	best_no_timeout_streak = 0
+	peak_agv_utilization_pct = 0.0
+	peak_gold = gold
+	peak_agv_count = 0
+	built_shelf_total = 0
+	built_conveyor_total = 0
 	ledger = {
 		"order_income": 0,
 		"event_income": 0,
@@ -1053,6 +1069,40 @@ func get_analytics_summary() -> Dictionary:
 	}
 
 
+func get_achievement_config() -> Dictionary:
+	var cfg: Variant = config.get("achievements", {})
+	return cfg if typeof(cfg) == TYPE_DICTIONARY else {}
+
+
+## M3-2: 当前本局可比较的成就统计值（供 AchievementManager.check 使用）
+func get_achievement_values() -> Dictionary:
+	var types_owned: Dictionary = {}
+	for agv in agvs:
+		types_owned[str(agv.get("type", "standard"))] = true
+	var all_types := get_agv_type_order().size()
+	var fleet_coverage := agvs.size() if types_owned.size() >= all_types else 0
+	var max_upgrade := 0
+	for uk in upgrade_levels.keys():
+		max_upgrade = maxi(max_upgrade, int(upgrade_levels[uk]))
+	return {
+		"completed_orders": completed_orders,
+		"total_earned": total_earned,
+		"peak_gold": maxi(peak_gold, gold),
+		"max_upgrade_level": max_upgrade,
+		"agv_types_owned": types_owned.size(),
+		"fleet_coverage_count": fleet_coverage,
+		"peak_agv_count": maxi(peak_agv_count, agvs.size()),
+		"peak_agv_utilization_pct": int(floor(peak_agv_utilization_pct)),
+		"shelves_built_total": built_shelf_total,
+		"conveyors_built_total": built_conveyor_total,
+		"urgent_completed": int(orders_completed_by_type.get("express", 0)),
+		"best_no_timeout_streak": best_no_timeout_streak,
+		"tech_researched_total": tech_researched_total,
+		"events_succeeded_total": events_succeeded_total,
+		"expansions_unlocked_total": expansions_unlocked_total,
+	}
+
+
 func get_fleet_battery_summary() -> Dictionary:
 	if agvs.is_empty():
 		return {"avg_pct": 100, "min_pct": 100, "charging_count": 0, "low_count": 0, "depleted_count": 0}
@@ -1393,6 +1443,10 @@ func try_build(cell: Vector2i, building_key: String, dir: int = 0) -> Dictionary
 	gold -= cost
 	_record_ledger("build_expense", -cost, "建造%s" % str(bcfg.get("name", building_key)))
 	grid.set_tile(cell, tile_id, dir)
+	if tile_id == WarehouseGrid.TileType.SHELF:
+		built_shelf_total += 1
+	elif tile_id == WarehouseGrid.TileType.CONVEYOR:
+		built_conveyor_total += 1
 	if tile_id == WarehouseGrid.TileType.PICK_STATION:
 		_register_pick_station(cell)
 	elif tile_id == WarehouseGrid.TileType.CHARGER:
@@ -1492,6 +1546,8 @@ func try_buy_agv(type_id: String = "") -> Dictionary:
 	var short_name := str(tcfg.get("short_name", "AGV"))
 	_record_ledger("agv_expense", -cost, "购入%s" % short_name)
 	var spawned := _spawn_agv_at(spawn_cell, resolved_type)
+	if agvs.size() > peak_agv_count:
+		peak_agv_count = agvs.size()
 	_add_float_text(grid.cell_to_world(spawn_cell), "%s -%dG" % [short_name, cost], Color(0.38, 0.85, 0.98))
 	_dispatch_tasks()
 	return {"ok": true, "reason": "", "type": resolved_type, "cost": cost, "name": str(tcfg.get("name", short_name)), "agv_id": int(spawned["id"])}
@@ -1516,9 +1572,23 @@ func step(delta: float) -> void:
 
 	_dispatch_tasks()
 	_update_agvs(dt)
+	_update_achievement_telemetry()
 	_update_upkeep(dt)
 	_update_traffic_heatmap(dt)
 	_check_fail_conditions()
+
+
+func _update_achievement_telemetry() -> void:
+	if gold > peak_gold:
+		peak_gold = gold
+	var count := agvs.size()
+	if count > peak_agv_count:
+		peak_agv_count = count
+	# 峰值利用率只在营业满 2 分钟后统计，避免开局全员忙碌的虚高
+	if elapsed_time >= 120.0 and agv_total_time > 1.0:
+		var util := clampf(agv_busy_time / agv_total_time * 100.0, 0.0, 100.0)
+		if util > peak_agv_utilization_pct:
+			peak_agv_utilization_pct = util
 
 
 func _update_upkeep(dt: float) -> void:
@@ -2122,6 +2192,9 @@ func _deliver_order_unit(oid: int, ob_cell: Vector2i, via_conveyor: bool) -> Dic
 	gold += reward
 	total_earned += reward
 	completed_orders += 1
+	no_timeout_streak += 1
+	if no_timeout_streak > best_no_timeout_streak:
+		best_no_timeout_streak = no_timeout_streak
 	if via_conveyor:
 		conveyor_delivered_total += 1
 	orders_completed_by_type[otype] = int(orders_completed_by_type.get(otype, 0)) + 1
@@ -2678,6 +2751,7 @@ func _handle_order_timeout(order_id: int, default_penalty: int) -> void:
 	_remove_conveyor_items_for_order(order_id)
 
 	timeouts += 1
+	no_timeout_streak = 0
 	timeouts_by_type[otype] = int(timeouts_by_type.get(otype, 0)) + 1
 	if event_state == "active":
 		event_timeouts_occurred += 1

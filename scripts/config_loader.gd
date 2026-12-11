@@ -160,6 +160,20 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		tech_raw = root_cfg["tech"]
 	var tech_cfg := _validate_tech(tech_raw, warnings)
 
+	# 4e. Achievements (M3-2: external file or inline)
+	var ach_raw: Dictionary = {}
+	if files_cfg.has("achievements"):
+		var ac_path := str(files_cfg["achievements"])
+		var ac_res := _read_json_dict(ac_path)
+		if bool(ac_res["ok"]):
+			ach_raw = ac_res["data"]
+		else:
+			used_fallback = true
+			warnings.append("Achievements fallback (%s): %s" % [ac_path, str(ac_res["error"])])
+	elif typeof(root_cfg.get("achievements")) == TYPE_DICTIONARY:
+		ach_raw = root_cfg["achievements"]
+	var ach_cfg := _validate_achievements(ach_raw, warnings)
+
 	# 5. Map layout + grid (external map file or inline)
 	var map_raw: Dictionary = {}
 	var map_path := map_override_path if map_override_path != "" else str(files_cfg.get("default_map", ""))
@@ -204,6 +218,7 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"upgrade_order": upgrades_res["order"],
 		"events": events_cfg,
 		"tech": tech_cfg,
+		"achievements": ach_cfg,
 		"initial_layout": validated_map["initial_layout"],
 	}
 
@@ -619,6 +634,64 @@ static func _validate_tech(raw: Dictionary, warnings: Array[String]) -> Dictiona
 			t["requires"] = ""
 
 	return {"branches": branches_out, "techs": techs_out}
+
+
+static func _validate_achievements(raw: Dictionary, warnings: Array[String]) -> Dictionary:
+	var cats_out: Array = []
+	var cat_ids: Dictionary = {}
+	var raw_cats: Variant = raw.get("categories", [])
+	if typeof(raw_cats) == TYPE_ARRAY:
+		for c in raw_cats:
+			if typeof(c) != TYPE_DICTIONARY:
+				continue
+			var cid := str(c.get("id", ""))
+			if cid == "" or cat_ids.has(cid):
+				continue
+			cat_ids[cid] = true
+			cats_out.append({
+				"id": cid,
+				"name": str(c.get("name", cid)),
+				"color": str(c.get("color", "#38bdf8")),
+				"icon": str(c.get("icon", "ico_star")),
+				"desc": str(c.get("desc", "")),
+			})
+	if cats_out.is_empty():
+		cats_out.append({"id": "general", "name": "成就", "color": "#fbbf24", "icon": "ico_star", "desc": ""})
+		cat_ids["general"] = true
+
+	var items_out: Array = []
+	var seen: Dictionary = {}
+	var raw_items: Variant = raw.get("achievements", [])
+	if typeof(raw_items) == TYPE_ARRAY:
+		for a in raw_items:
+			if typeof(a) != TYPE_DICTIONARY:
+				continue
+			var aid := str(a.get("id", ""))
+			if aid == "" or seen.has(aid):
+				if aid != "":
+					warnings.append("Duplicate/invalid achievement '%s'" % aid)
+				continue
+			var cid := str(a.get("category", "general"))
+			if not cat_ids.has(cid):
+				warnings.append("Achievement '%s' has unknown category '%s'; moved to general" % [aid, cid])
+				cid = "general"
+			var stat := str(a.get("stat", ""))
+			if stat == "":
+				warnings.append("Achievement '%s' missing stat; skipped" % aid)
+				continue
+			items_out.append({
+				"id": aid,
+				"category": cid,
+				"name": str(a.get("name", aid)),
+				"desc": str(a.get("desc", "")),
+				"stat": stat,
+				"target": _valid_int(a, "target", 1, 1, 1000000, warnings),
+				"unit": str(a.get("unit", "")),
+				"icon": str(a.get("icon", "ico_star")),
+			})
+			seen[aid] = true
+
+	return {"categories": cats_out, "items": items_out}
 
 
 static func _validate_point_list(raw_list: Variant, w: int, h: int, label: String, warnings: Array[String]) -> Array:

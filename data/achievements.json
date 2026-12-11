@@ -1,0 +1,201 @@
+{
+  "categories": [
+    { "id": "milestone", "name": "里程碑", "color": "#fbbf24", "icon": "ico_star", "desc": "单局经营规模" },
+    { "id": "economy", "name": "经营", "color": "#34d399", "icon": "icon_coin", "desc": "营收与设备成长" },
+    { "id": "fleet", "name": "车队", "color": "#38bdf8", "icon": "agv_standard", "desc": "机器人阵容与效率" },
+    { "id": "logistics", "name": "物流", "color": "#c084fc", "icon": "conveyor_icon", "desc": "仓内基建与订单结构" },
+    { "id": "challenge", "name": "挑战", "color": "#fb7185", "icon": "ico_rush", "desc": "高难目标与长期成就" }
+  ],
+  "achievements": [
+    {
+      "id": "first_delivery",
+      "category": "milestone",
+      "name": "首单送达",
+      "desc": "完成第 1 笔订单",
+      "stat": "completed_orders",
+      "target": 1,
+      "unit": "单",
+      "icon": "ico_star"
+    },
+    {
+      "id": "orders_10",
+      "category": "milestone",
+      "name": "十单开门红",
+      "desc": "单局完成 10 笔订单",
+      "stat": "completed_orders",
+      "target": 10,
+      "unit": "单",
+      "icon": "ico_check"
+    },
+    {
+      "id": "orders_50",
+      "category": "milestone",
+      "name": "半百老店",
+      "desc": "单局完成 50 笔订单",
+      "stat": "completed_orders",
+      "target": 50,
+      "unit": "单",
+      "icon": "ico_event_win"
+    },
+    {
+      "id": "orders_100",
+      "category": "milestone",
+      "name": "百单传说",
+      "desc": "单局完成 100 笔订单",
+      "stat": "completed_orders",
+      "target": 100,
+      "unit": "单",
+      "icon": "ico_event_win"
+    },
+    {
+      "id": "earn_1000",
+      "category": "economy",
+      "name": "千元流水",
+      "desc": "单局累计营收达到 1,000G",
+      "stat": "total_earned",
+      "target": 1000,
+      "unit": "G",
+      "icon": "icon_coin"
+    },
+    {
+      "id": "earn_5000",
+      "category": "economy",
+      "name": "日进斗金",
+      "desc": "单局累计营收达到 5,000G",
+      "stat": "total_earned",
+      "target": 5000,
+      "unit": "G",
+      "icon": "icon_coin"
+    },
+    {
+      "id": "cash_800",
+      "category": "economy",
+      "name": "现金储备",
+      "desc": "单局现金峰值达到 800G",
+      "stat": "peak_gold",
+      "target": 800,
+      "unit": "G",
+      "icon": "icon_coin"
+    },
+    {
+      "id": "upgrade_max",
+      "category": "economy",
+      "name": "满级设备",
+      "desc": "任意一项设备升级达到 Lv.3",
+      "stat": "max_upgrade_level",
+      "target": 3,
+      "unit": "级",
+      "icon": "ico_upgrade"
+    },
+    {
+      "id": "full_fleet",
+      "category": "fleet",
+      "name": "三型齐备",
+      "desc": "集齐 3 型机器人且车队达 6 台",
+      "stat": "fleet_coverage_count",
+      "target": 6,
+      "unit": "台",
+      "icon": "agv_standard"
+    },
+    {
+      "id": "fleet_10",
+      "category": "fleet",
+      "name": "十车车队",
+      "desc": "单局同时拥有 10 台 AGV",
+      "stat": "peak_agv_count",
+      "target": 10,
+      "unit": "台",
+      "icon": "agv_fast"
+    },
+    {
+      "id": "util_95",
+      "category": "fleet",
+      "name": "满负荷运转",
+      "desc": "车队峰值利用率达到 95%（运行 60 秒后统计）",
+      "stat": "peak_agv_utilization_pct",
+      "target": 95,
+      "unit": "%",
+      "icon": "ico_stats"
+    },
+    {
+      "id": "shelves_20",
+      "category": "logistics",
+      "name": "货架森林",
+      "desc": "单局累计新建 20 座货架",
+      "stat": "shelves_built_total",
+      "target": 20,
+      "unit": "座",
+      "icon": "shelf_icon"
+    },
+    {
+      "id": "conveyor_30",
+      "category": "logistics",
+      "name": "自动流水线",
+      "desc": "单局累计铺设 30 格定向传送带",
+      "stat": "conveyors_built_total",
+      "target": 30,
+      "unit": "格",
+      "icon": "conveyor_icon"
+    },
+    {
+      "id": "urgent_20",
+      "category": "logistics",
+      "name": "加急专家",
+      "desc": "累计完成 20 笔加急订单",
+      "stat": "urgent_completed",
+      "target": 20,
+      "unit": "单",
+      "icon": "ico_rush"
+    },
+    {
+      "id": "streak_10",
+      "category": "challenge",
+      "name": "十连零超时",
+      "desc": "连续 10 笔订单零超时",
+      "stat": "best_no_timeout_streak",
+      "target": 10,
+      "unit": "单",
+      "icon": "ico_check"
+    },
+    {
+      "id": "streak_30",
+      "category": "challenge",
+      "name": "稳如磐石",
+      "desc": "连续 30 笔订单零超时",
+      "stat": "best_no_timeout_streak",
+      "target": 30,
+      "unit": "单",
+      "icon": "ico_event_win"
+    },
+    {
+      "id": "tech_all",
+      "category": "challenge",
+      "name": "科技全解",
+      "desc": "研发全部 12 项科技",
+      "stat": "tech_researched_total",
+      "target": 12,
+      "unit": "项",
+      "icon": "ico_star"
+    },
+    {
+      "id": "events_3",
+      "category": "challenge",
+      "name": "大促达人",
+      "desc": "成功完成 3 次周期事件",
+      "stat": "events_succeeded_total",
+      "target": 3,
+      "unit": "次",
+      "icon": "ico_event_win"
+    },
+    {
+      "id": "expand_all",
+      "category": "challenge",
+      "name": "全仓扩建",
+      "desc": "解锁全部 2 处仓储扩建区",
+      "stat": "expansions_unlocked_total",
+      "target": 2,
+      "unit": "处",
+      "icon": "ico_expand"
+    }
+  ]
+}

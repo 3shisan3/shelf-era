@@ -25,6 +25,7 @@
 | `B` / `N` / `V` | 购买标准 AGV / 高速轻量 AGV / 重载托盘车 |
 | `U` | 设备升级与仓储扩建面板 |
 | `K` | 科技树研发面板（4 分支 12 项） |
+| `J` | 成就与里程碑面板（19 项，达成弹窗 + 持久记录） |
 | `T` | 运营统计与收支账本 |
 | `H` | 通道热力视图 |
 | `G` | 切换仓库地图 |
@@ -43,6 +44,7 @@
 - `data/upgrades.json`：货架扩容 / 拣货提速 / AGV 提速 / 电池扩容的等级与成本曲线
 - `data/events.json`：大促爆单潮 / 检修禁行 / 急单冲刺的周期、时长与结算奖励
 - `data/tech.json`：4 大分支 12 项科技的研发成本、前置关系与即时增益
+- `data/achievements.json`：5 类 19 项成就的名称、条件统计键、目标值与图标
 - `data/maps/*.json`：3 张仓库地图的尺寸、码头、初始设施与扩建区布局
 
 ## 构建与导出（Godot 4.7.2）
@@ -54,14 +56,14 @@
 # 2. 本地 headless 启动自检（退出码 0、无脚本错误）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300
 
-# 3. 仓库逻辑、升级/订单/事件/科技树 Headless 自检（139 项）
+# 3. 仓库逻辑、升级/订单/事件/科技树/成就 Headless 自检（123 项）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/headless_self_check.gd
 
 # 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Web"
 
-# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/事件 + 0 报错校验）
-python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png"
+# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/成就/事件 + 0 报错校验）
+python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png" --ach-screenshot "E:\Dev\Games\ops\evidence\shelf-era-ach.png"
 ```
 
 - 引擎：Godot 4.7.2（工具链登记见 `E:\Dev\Games\ops\toolchain.json`）

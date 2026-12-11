@@ -627,6 +627,86 @@ func _initialize() -> void:
 	sim._drain_agv_battery(drain_agv, 10.0, 1.0)
 	_assert(is_equal_approx(pre_bat - float(drain_agv["battery"]), 8.5), "M3-1: Eco-drive tech cuts battery drain by 15%% (10.0 -> %.1f per sec)" % (pre_bat - float(drain_agv["battery"])))
 
+	# 18. M3-2: Achievements (>=12 definitions, progress, unlock, persistence)
+	sim.reset()
+	var ach_cfg := sim.get_achievement_config()
+	var ach_items: Array = ach_cfg.get("items", [])
+	var ach_ids: Dictionary = {}
+	var ach_schema_ok := ach_items.size() >= 12
+	var tech_all_target := 0
+	var fleet_target := 0
+	var expand_target := 0
+	for it in ach_items:
+		var aid := str(it.get("id", ""))
+		if aid == "" or ach_ids.has(aid) or str(it.get("stat", "")) == "" or int(it.get("target", 0)) < 1:
+			ach_schema_ok = false
+		ach_ids[aid] = true
+		if aid == "tech_all":
+			tech_all_target = int(it.get("target", 0))
+		elif aid == "full_fleet":
+			fleet_target = int(it.get("target", 0))
+		elif aid == "expand_all":
+			expand_target = int(it.get("target", 0))
+	_assert(ach_schema_ok, "M3-2: >= 12 unique achievement definitions with stat+target loaded from data/achievements.json (%d)" % ach_items.size())
+	_assert(tech_all_target == tech_total and fleet_target >= sim.get_agv_type_order().size() and expand_target == sim.expansion_zones.size(), "M3-2: dynamic achievement targets match content (tech=%d, fleet=%d, expansions=%d)" % [tech_total, fleet_target, expand_target])
+
+	var ach := AchievementManager.new()
+	ach.setup(ach_cfg)
+	ach.save_path = "user://selfcheck_achievements.json"
+	if FileAccess.file_exists(ach.save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(ach.save_path))
+	ach.load_from_disk()
+	_assert(ach.unlocked_count() == 0, "M3-2: fresh achievement profile starts with 0 unlocked")
+	var ach_values := sim.get_achievement_values()
+	var first_prog := ach.get_progress({"id": "orders_10", "stat": "completed_orders", "target": 10, "unit": "单"}, ach_values)
+	_assert(int(first_prog["current"]) == 0 and not bool(first_prog["done"]), "M3-2: achievement progress starts at 0/10 for a new run")
+	ach_values["completed_orders"] = 10
+	var new_unlocks := ach.check(ach_values)
+	_assert(new_unlocks.size() >= 2 and ach.is_unlocked("orders_10") and ach.is_unlocked("first_delivery"), "M3-2: check() unlocks first_delivery + orders_10 at 10 completed orders (%d new)" % new_unlocks.size())
+	_assert(FileAccess.file_exists(ach.save_path), "M3-2: unlock is persisted to a user:// JSON save file")
+
+	var ach2 := AchievementManager.new()
+	ach2.setup(ach_cfg)
+	ach2.save_path = ach.save_path
+	ach2.load_from_disk()
+	_assert(ach2.is_unlocked("orders_10") and ach2.get_unlock_date("orders_10") != "", "M3-2: unlocked achievement survives reload with timestamp (%s)" % ach2.get_unlock_date("orders_10"))
+	_assert(ach.check(ach_values).is_empty(), "M3-2: already-unlocked achievements do not re-trigger")
+	if FileAccess.file_exists(ach.save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(ach.save_path))
+
+	sim.reset()
+	sim.no_timeout_streak = 7
+	sim.best_no_timeout_streak = 7
+	sim._handle_order_timeout(int(sim.orders[0]["id"]), 25)
+	_assert(sim.no_timeout_streak == 0 and sim.best_no_timeout_streak == 7, "M3-2: timeout resets current no-timeout streak but keeps the best (7)")
+
+	sim.reset()
+	sim.elapsed_time = 60.0
+	sim.agv_busy_time = 100.0
+	sim.agv_total_time = 100.0
+	sim._update_achievement_telemetry()
+	_assert(sim.peak_agv_utilization_pct == 0.0, "M3-2: utilization telemetry ignored before 120s of operation")
+	sim.elapsed_time = 121.0
+	sim._update_achievement_telemetry()
+	_assert(sim.peak_agv_utilization_pct >= 99.0, "M3-2: peak AGV utilization tracked after 120s (%.1f%%)" % sim.peak_agv_utilization_pct)
+
+	sim.reset()
+	var base_vals := sim.get_achievement_values()
+	_assert(int(base_vals["shelves_built_total"]) == 0 and int(base_vals["conveyors_built_total"]) == 0, "M3-2: map-provided shelves/conveyors do not count toward build achievements")
+	var floor_cells: Array[Vector2i] = []
+	for gy in range(sim.grid.height):
+		for gx in range(sim.grid.width):
+			var gc := Vector2i(gx, gy)
+			if floor_cells.size() < 2 and sim.grid.get_tile(gc) == WarehouseGrid.TileType.FLOOR and not sim.is_cell_occupied_by_agv(gc):
+				floor_cells.append(gc)
+	if floor_cells.size() >= 2:
+		var sb := sim.try_build(floor_cells[0], "shelf")
+		var cb := sim.try_build(floor_cells[1], "conveyor")
+		var built_vals := sim.get_achievement_values()
+		_assert(bool(sb["ok"]) and bool(cb["ok"]) and int(built_vals["shelves_built_total"]) == 1 and int(built_vals["conveyors_built_total"]) == 1, "M3-2: player-built structures increment achievement counters (shelf=1, conveyor=1)")
+	else:
+		_assert(false, "M3-2: found at least 2 open floor cells for build-counter test")
+
 	# 14. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time
 	sim.paused = true
