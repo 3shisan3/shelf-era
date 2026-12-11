@@ -5,15 +5,15 @@
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
   "phase": "M3",
-  "milestone": "M3 已完成 1/7 条（M3-1 科技树 4 分支 12 项科技上线；上一班 M2-4/5/6 已收尾）",
+  "milestone": "M3 已完成 3/7 条（M3-1 科技树、M3-2 成就系统、M3-3 动态难度与三模式已上线）",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
   "deploy_status": "ok",
-  "next_step": "实现 M3-2 成就与里程碑目标系统：≥12 项成就、达成弹窗与持久记录（data/achievements.json）",
+  "next_step": "实现 M3-4 机器人阵容扩充至 ≥6 种：新增高速穿梭车、协作拣货臂车、自动补货堆垛机（JSON 驱动、独立外观与分工）",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 6,
+  "shifts": 7,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-11T04:09:00+08:00"
+  "updated_at": "2026-12-11T18:46:00+08:00"
 }
