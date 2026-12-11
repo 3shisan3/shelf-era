@@ -4,7 +4,7 @@ const PAN_SPEED := 520.0
 const MIN_ZOOM := 0.55
 const MAX_ZOOM := 2.0
 const TOP_BAR_H := 52.0
-const BOTTOM_BAR_H := 58.0
+const BOTTOM_BAR_H := 78.0
 
 var sim: WarehouseSimulation
 var sfx: SfxPlayer
@@ -196,12 +196,19 @@ func _load_ui_assets() -> void:
 		"ico_rush": "res://assets/ui/ico_rush.png",
 		"ico_bulk": "res://assets/ui/ico_bulk.png",
 		"ico_event_win": "res://assets/ui/ico_event_win.png",
+		"ico_vip": "res://assets/ui/ico_vip.png",
+		"ico_night": "res://assets/ui/ico_night.png",
+		"ico_return": "res://assets/ui/ico_return.png",
+		"ico_transfer": "res://assets/ui/ico_transfer.png",
 		"arrow_blue_e": "res://assets/ui/arrow_blue_e.png",
 		"icon_coin": "res://assets/sprites/icon_coin.png",
 		"agv_icon": "res://assets/sprites/agv_standard.png",
 		"agv_standard": "res://assets/sprites/agv_standard.png",
 		"agv_fast": "res://assets/sprites/agv_fast.png",
 		"agv_heavy": "res://assets/sprites/agv_heavy.png",
+		"agv_shuttle": "res://assets/sprites/agv_shuttle.png",
+		"agv_picker": "res://assets/sprites/agv_picker.png",
+		"agv_restocker": "res://assets/sprites/agv_restocker.png",
 		"shelf_icon": "res://assets/sprites/shelf_base.png",
 		"pick_icon": "res://assets/sprites/pick_station.png",
 		"charger_icon": "res://assets/sprites/charger_coil.png",
@@ -687,6 +694,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_buy_agv("fast")
 			KEY_V:
 				_on_buy_agv("heavy")
+			KEY_Z:
+				_on_buy_agv("shuttle")
+			KEY_X:
+				_on_buy_agv("picker")
+			KEY_C:
+				_on_buy_agv("restocker")
 			KEY_SPACE:
 				_on_toggle_pause()
 			KEY_F, KEY_TAB:
@@ -1517,10 +1530,19 @@ func _build_hud() -> void:
 	)
 	_hud_root.add_child(bottom_panel)
 
+	var bottom_stack := VBoxContainer.new()
+	bottom_stack.add_theme_constant_override("separation", 2)
+	bottom_panel.add_child(bottom_stack)
+
 	var bottom_row := HBoxContainer.new()
 	bottom_row.add_theme_constant_override("separation", 3)
 	bottom_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	bottom_panel.add_child(bottom_row)
+	bottom_stack.add_child(bottom_row)
+
+	var bottom_row2 := HBoxContainer.new()
+	bottom_row2.add_theme_constant_override("separation", 3)
+	bottom_row2.alignment = BoxContainer.ALIGNMENT_CENTER
+	bottom_stack.add_child(bottom_row2)
 
 	var tool_defs: Array[Array] = [
 		["shelf", "[1]货架%dG" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
@@ -1554,10 +1576,10 @@ func _build_hud() -> void:
 	var vsep := VSeparator.new()
 	bottom_row.add_child(vsep)
 
-	# M2-2: 3 JSON-driven AGV Robot Purchase Buttons
-	var agv_hotkeys := {"standard": "B", "fast": "N", "heavy": "V"}
-	var agv_short_labels := {"standard": "标车", "fast": "速车", "heavy": "重车"}
-	var agv_btn_colors := {"standard": "yellow", "fast": "blue", "heavy": "green"}
+	# M3-4: 6 JSON-driven AGV Robot Purchase Buttons (2 hotkey groups)
+	var agv_hotkeys := {"standard": "B", "fast": "N", "heavy": "V", "shuttle": "Z", "picker": "X", "restocker": "C"}
+	var agv_short_labels := {"standard": "标车", "fast": "速车", "heavy": "重车", "shuttle": "穿梭", "picker": "拣臂", "restocker": "堆垛"}
+	var agv_btn_colors := {"standard": "yellow", "fast": "blue", "heavy": "green", "shuttle": "blue", "picker": "red", "restocker": "grey"}
 	for tid in sim.get_agv_type_order():
 		var tcfg := sim.get_agv_type_cfg(tid)
 		var hk := str(agv_hotkeys.get(tid, "B"))
@@ -1573,11 +1595,11 @@ func _build_hud() -> void:
 		_apply_button_theme(btn, bcol, fcol, false, true)
 		var cap_tid := tid
 		btn.pressed.connect(func() -> void: _on_buy_agv(cap_tid))
-		bottom_row.add_child(btn)
+		bottom_row2.add_child(btn)
 		_agv_buy_buttons[tid] = btn
 
 	var vsep2 := VSeparator.new()
-	bottom_row.add_child(vsep2)
+	bottom_row2.add_child(vsep2)
 
 	_btn_upgrades = Button.new()
 	_btn_upgrades.name = "BtnUpgrades"
@@ -1586,7 +1608,7 @@ func _build_hud() -> void:
 	_btn_upgrades.tooltip_text = "打开 / 关闭设备升级与仓储扩建面板 (U)"
 	_apply_button_theme(_btn_upgrades, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_upgrades.pressed.connect(_on_toggle_upgrades_panel)
-	bottom_row.add_child(_btn_upgrades)
+	bottom_row2.add_child(_btn_upgrades)
 
 	_btn_tech = Button.new()
 	_btn_tech.name = "BtnTech"
@@ -1595,7 +1617,7 @@ func _build_hud() -> void:
 	_btn_tech.tooltip_text = "打开 / 关闭科技树研发面板 (K)：4 大分支 12 项科技，解锁即时生效"
 	_apply_button_theme(_btn_tech, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_tech.pressed.connect(_on_toggle_tech_panel)
-	bottom_row.add_child(_btn_tech)
+	bottom_row2.add_child(_btn_tech)
 
 	_btn_ach = Button.new()
 	_btn_ach.name = "BtnAchievements"
@@ -1604,7 +1626,7 @@ func _build_hud() -> void:
 	_btn_ach.tooltip_text = "打开 / 关闭成就与里程碑面板 (J)：%d 项成就，达成弹窗并持久记录" % ach.total_count()
 	_apply_button_theme(_btn_ach, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_ach.pressed.connect(_on_toggle_ach_panel)
-	bottom_row.add_child(_btn_ach)
+	bottom_row2.add_child(_btn_ach)
 
 	_btn_stats = Button.new()
 	_btn_stats.name = "BtnStats"
@@ -1613,7 +1635,7 @@ func _build_hud() -> void:
 	_btn_stats.tooltip_text = "打开 / 关闭运营统计与账本面板 (T)"
 	_apply_button_theme(_btn_stats, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_stats.pressed.connect(_on_toggle_stats_panel)
-	bottom_row.add_child(_btn_stats)
+	bottom_row2.add_child(_btn_stats)
 
 	_btn_heatmap = Button.new()
 	_btn_heatmap.name = "BtnHeatmap"
@@ -1622,7 +1644,7 @@ func _build_hud() -> void:
 	_btn_heatmap.tooltip_text = "切换仓储通道交通热力视图 (H)"
 	_apply_button_theme(_btn_heatmap, "grey", Color(0.10, 0.14, 0.20), true, true)
 	_btn_heatmap.pressed.connect(_on_toggle_heatmap)
-	bottom_row.add_child(_btn_heatmap)
+	bottom_row2.add_child(_btn_heatmap)
 
 	# --- FLOATING HOVER COST & REASON TOOLTIP ---
 	_hover_tooltip = PanelContainer.new()
@@ -1978,6 +2000,11 @@ func _refresh_mute_button() -> void:
 
 
 func _get_order_type_icon(otype: String) -> Texture2D:
+	if sim != null:
+		var cfg := sim.get_order_type_cfg(otype)
+		var icon_key := str(cfg.get("icon", ""))
+		if icon_key != "" and _ui_tex.has(icon_key):
+			return _ui_tex[icon_key]
 	match otype:
 		"express":
 			return _ui_tex.get("ico_rush")
@@ -1985,6 +2012,14 @@ func _get_order_type_icon(otype: String) -> Texture2D:
 			return _ui_tex.get("ico_bulk")
 		"fragile":
 			return _ui_tex.get("ico_star")
+		"vip":
+			return _ui_tex.get("ico_vip")
+		"night":
+			return _ui_tex.get("ico_night")
+		"return":
+			return _ui_tex.get("ico_return")
+		"transfer":
+			return _ui_tex.get("ico_transfer")
 		_:
 			return _ui_tex.get("ico_list")
 
@@ -2562,7 +2597,18 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		var tc := sim.get_agv_type_counts()
 		var ulv: Dictionary = a.get("upgrade_levels", {})
 		var cbt: Dictionary = a.get("orders_completed_by_type", {})
-		_stats_kpi_lbl.text = "出单：%.1f 单/分 | 利用率：%.0f%% | 周转：%.2f\n升级：货架%d格 · 拣货%.2fx · 车速%.2fx · 扩建%d/%d\n订单：普通%d · 加急%d · 大宗%d · 温控%d\n车队：标%d · 速%d · 重%d | 传送直达%d · 事件%d/%d" % [
+		var order_parts: Array[String] = []
+		for otid in sim.get_order_type_order():
+			order_parts.append("%s%d" % [str(sim.get_order_type_cfg(otid).get("badge", otid)), int(cbt.get(otid, 0))])
+		var order_line1 := " · ".join(order_parts.slice(0, mini(4, order_parts.size())))
+		var order_line2 := " · ".join(order_parts.slice(4)) if order_parts.size() > 4 else ""
+		var fleet_parts: Array[String] = []
+		var fleet_abbr := {"standard": "标", "fast": "速", "heavy": "重", "shuttle": "穿", "picker": "拣", "restocker": "堆"}
+		for ftid in sim.get_agv_type_order():
+			fleet_parts.append("%s%d" % [str(fleet_abbr.get(ftid, ftid)), int(tc.get(ftid, 0))])
+		var fleet_line := " · ".join(fleet_parts)
+		var order_block := ("订单：" + order_line1) if order_line2 == "" else ("订单：" + order_line1 + "\n　　　" + order_line2)
+		_stats_kpi_lbl.text = "出单：%.1f 单/分 | 利用率：%.0f%% | 周转：%.2f\n升级：货架%d格 · 拣货%.2fx · 车速%.2fx · 扩建%d/%d\n%s\n车队：%s | 传送%d · 事件%d/%d" % [
 			float(a["orders_per_min"]),
 			float(a["agv_utilization_pct"]),
 			float(a["shelf_turnover"]),
@@ -2571,13 +2617,8 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 			float(a.get("agv_speed_mult", 1.0)),
 			int(a.get("expansions_unlocked", 0)),
 			int(a.get("expansions_total", 0)),
-			int(cbt.get("normal", 0)),
-			int(cbt.get("express", 0)),
-			int(cbt.get("bulk", 0)),
-			int(cbt.get("fragile", 0)),
-			int(tc.get("standard", 0)),
-			int(tc.get("fast", 0)),
-			int(tc.get("heavy", 0)),
+			order_block,
+			fleet_line,
 			int(a.get("conveyor_delivered", 0)),
 			int(a.get("events_succeeded", 0)),
 			int(a.get("events_triggered", 0)),
@@ -2710,6 +2751,8 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 							st_tag = "输送中"
 						"delivering":
 							st_tag = "送出库"
+						"returning":
+							st_tag = "逆向取货中"
 				var agv_id := int(order.get("agv_id", -1))
 				var agv_suffix := " #%d" % agv_id if (agv_id != -1 and qty_req <= 1) else ""
 				var lbl_st := Label.new()
@@ -2727,6 +2770,14 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 					rule_tag = "轻运精装 · 罚-%dG" % pen
 				elif otype == "bulk":
 					rule_tag = "3件大宗 · 罚-%dG" % pen
+				elif otype == "vip":
+					rule_tag = "尊享双件 · 罚-%dG" % pen
+				elif otype == "night":
+					rule_tag = "夜间预约 · 罚-%dG" % pen
+				elif otype == "return":
+					rule_tag = "出库口→货架 · 罚-%dG" % pen
+				elif otype == "transfer":
+					rule_tag = "跨仓冲刺 · 罚-%dG" % pen
 				var lbl_rule := Label.new()
 				lbl_rule.text = rule_tag
 				lbl_rule.add_theme_font_size_override("font_size", 10)

@@ -336,6 +336,11 @@ static func _validate_agv(raw: Dictionary, def_a: Dictionary, warnings: Array[St
 		"sprite_key": str(raw.get("sprite_key", def_a.get("sprite_key", "standard"))),
 		"scale": _valid_float(raw, "scale", float(def_a.get("scale", 0.88)), 0.4, 1.5, warnings),
 		"badge_color": str(raw.get("badge_color", def_a.get("badge_color", "#f97316"))),
+		"role": str(raw.get("role", def_a.get("role", "general"))),
+		"express_speed_mult": _valid_float(raw, "express_speed_mult", float(def_a.get("express_speed_mult", 1.0)), 1.0, 2.5, warnings),
+		"express_utility_bonus": _valid_float(raw, "express_utility_bonus", float(def_a.get("express_utility_bonus", 0.0)), 0.0, 200.0, warnings),
+		"pack_assist_mult": _valid_float(raw, "pack_assist_mult", float(def_a.get("pack_assist_mult", 1.0)), 1.0, 3.0, warnings),
+		"restock_utility_bonus": _valid_float(raw, "restock_utility_bonus", float(def_a.get("restock_utility_bonus", 0.0)), 0.0, 200.0, warnings),
 		"desc": str(raw.get("desc", def_a.get("desc", ""))),
 	}
 
@@ -444,6 +449,8 @@ static func _validate_orders(raw: Dictionary, def_o: Dictionary, warnings: Array
 				"early_bonus_ratio": _valid_float(src_t, "early_bonus_ratio", float(dt.get("early_bonus_ratio", 0.0)), 0.0, 2.0, warnings),
 				"early_threshold_ratio": _valid_float(src_t, "early_threshold_ratio", float(dt.get("early_threshold_ratio", 0.35)), 0.05, 0.9, warnings),
 				"priority_bonus": _valid_float(src_t, "priority_bonus", float(dt.get("priority_bonus", 0.0)), 0.0, 100.0, warnings),
+				"icon": str(src_t.get("icon", dt.get("icon", "ico_list"))),
+				"reverse": bool(src_t.get("reverse", dt.get("reverse", false))),
 				"desc": str(src_t.get("desc", dt.get("desc", ""))),
 			}
 			type_order.append(tk)
@@ -794,6 +801,7 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 	var chargers := _validate_point_list(l_raw.get("chargers", l_def["chargers"]), w, h, "chargers", warnings)
 	var conveyors := _validate_conveyor_list(l_raw.get("conveyors", l_def.get("conveyors", [])), w, h, warnings)
 	var sorters := _validate_sorter_list(l_raw.get("sorters", l_def.get("sorters", [])), w, h, warnings)
+	var obstacles := _validate_point_list(l_raw.get("obstacles", l_def.get("obstacles", [])), w, h, "obstacles", warnings)
 	var agvs := _validate_starter_agv_list(l_raw.get("starter_agvs", []), w, h, warnings)
 	if agvs.is_empty():
 		warnings.append("Map missing valid starter_agvs; spawning 1 near inbound.")
@@ -814,6 +822,7 @@ static func _validate_map(raw: Dictionary, defaults: Dictionary, warnings: Array
 			"chargers": chargers,
 			"conveyors": conveyors,
 			"sorters": sorters,
+			"obstacles": obstacles,
 			"starter_agvs": agvs,
 		},
 	}
@@ -953,13 +962,17 @@ static func build_default_config() -> Dictionary:
 			"reward_variance": 15,
 			"base_deadline": 26.0,
 			"deadline_variance": 8.0,
-			"type_order": ["normal", "express", "bulk", "fragile"],
+			"type_order": ["normal", "express", "bulk", "fragile", "vip", "night", "return", "transfer"],
 			"initial_types": ["normal", "express", "fragile"],
 			"types": {
-				"normal": {"id": "normal", "name": "普通件", "badge": "普通", "color": "#38bdf8", "weight": 44, "quantity": 1, "deadline_mult": 1.0, "reward_mult": 1.0, "penalty_mult": 1.0, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "priority_bonus": 0.0, "desc": "标准履约订单"},
-				"express": {"id": "express", "name": "加急短时单", "badge": "加急", "color": "#f97316", "weight": 22, "quantity": 1, "deadline_mult": 0.62, "reward_mult": 1.45, "penalty_mult": 1.5, "pack_time_mult": 0.85, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.25, "early_threshold_ratio": 0.35, "priority_bonus": 18.0, "desc": "短时高优订单"},
-				"bulk": {"id": "bulk", "name": "大宗批量单", "badge": "大宗", "color": "#22c55e", "weight": 18, "quantity": 3, "deadline_mult": 1.50, "reward_mult": 2.25, "penalty_mult": 1.4, "pack_time_mult": 0.90, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.12, "early_threshold_ratio": 0.30, "priority_bonus": 8.0, "desc": "3件大宗批次"},
-				"fragile": {"id": "fragile", "name": "易碎温控单", "badge": "温控", "color": "#c084fc", "weight": 16, "quantity": 1, "deadline_mult": 0.86, "reward_mult": 2.0, "penalty_mult": 2.0, "pack_time_mult": 1.35, "agv_speed_mult": 0.85, "early_bonus_ratio": 0.20, "early_threshold_ratio": 0.30, "priority_bonus": 12.0, "desc": "高价易碎/冷链件"},
+				"normal": {"id": "normal", "name": "普通件", "badge": "普通", "color": "#38bdf8", "icon": "ico_list", "weight": 40, "quantity": 1, "deadline_mult": 1.0, "reward_mult": 1.0, "penalty_mult": 1.0, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "priority_bonus": 0.0, "desc": "标准履约订单"},
+				"express": {"id": "express", "name": "加急短时单", "badge": "加急", "color": "#f97316", "icon": "ico_rush", "weight": 20, "quantity": 1, "deadline_mult": 0.62, "reward_mult": 1.45, "penalty_mult": 1.5, "pack_time_mult": 0.85, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.25, "early_threshold_ratio": 0.35, "priority_bonus": 18.0, "desc": "短时高优订单"},
+				"bulk": {"id": "bulk", "name": "大宗批量单", "badge": "大宗", "color": "#22c55e", "icon": "ico_bulk", "weight": 14, "quantity": 3, "deadline_mult": 1.50, "reward_mult": 2.25, "penalty_mult": 1.4, "pack_time_mult": 0.90, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.12, "early_threshold_ratio": 0.30, "priority_bonus": 8.0, "desc": "3件大宗批次"},
+				"fragile": {"id": "fragile", "name": "易碎温控单", "badge": "温控", "color": "#c084fc", "icon": "ico_star", "weight": 12, "quantity": 1, "deadline_mult": 0.86, "reward_mult": 2.0, "penalty_mult": 2.0, "pack_time_mult": 1.35, "agv_speed_mult": 0.85, "early_bonus_ratio": 0.20, "early_threshold_ratio": 0.30, "priority_bonus": 12.0, "desc": "高价易碎/冷链件"},
+				"vip": {"id": "vip", "name": "VIP 定制组合单", "badge": "尊享", "color": "#fbbf24", "icon": "ico_vip", "weight": 6, "quantity": 2, "deadline_mult": 1.10, "reward_mult": 3.0, "penalty_mult": 2.2, "pack_time_mult": 1.15, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.18, "early_threshold_ratio": 0.30, "priority_bonus": 24.0, "desc": "VIP 双件定制组合"},
+				"night": {"id": "night", "name": "夜间预约单", "badge": "夜间", "color": "#818cf8", "icon": "ico_night", "weight": 8, "quantity": 1, "deadline_mult": 1.95, "reward_mult": 1.55, "penalty_mult": 2.4, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.0, "early_threshold_ratio": 0.35, "priority_bonus": 4.0, "desc": "夜间预约配送"},
+				"return": {"id": "return", "name": "逆向退货入库单", "badge": "退货", "color": "#2dd4bf", "icon": "ico_return", "weight": 8, "quantity": 1, "deadline_mult": 1.45, "reward_mult": 1.75, "penalty_mult": 1.6, "pack_time_mult": 1.0, "agv_speed_mult": 1.0, "early_bonus_ratio": 0.10, "early_threshold_ratio": 0.30, "priority_bonus": 10.0, "reverse": true, "desc": "退货包裹重新上架"},
+				"transfer": {"id": "transfer", "name": "跨仓紧急调拨单", "badge": "调拨", "color": "#f43f5e", "icon": "ico_transfer", "weight": 6, "quantity": 1, "deadline_mult": 0.48, "reward_mult": 2.6, "penalty_mult": 3.0, "pack_time_mult": 0.70, "agv_speed_mult": 1.15, "early_bonus_ratio": 0.30, "early_threshold_ratio": 0.40, "priority_bonus": 26.0, "desc": "跨仓紧急调拨"},
 			},
 			"skus": [
 				{"id": "elec", "label": "电子", "color": "#38bdf8"},
@@ -1043,6 +1056,33 @@ static func build_default_config() -> Dictionary:
 				"upkeep_cost": 10, "sprite_key": "heavy", "scale": 0.98, "badge_color": "#22c55e",
 				"desc": "大宗多载：速度2.3 / 载重3格 / 高容电池",
 			},
+			"shuttle": {
+				"id": "shuttle", "name": "高速穿梭车", "short_name": "穿梭车", "cost": 170,
+				"speed_cells_per_sec": 6.4, "carry_capacity": 1, "pickup_duration": 0.22, "dropoff_duration": 0.18,
+				"battery_max": 65.0, "drain_move_per_sec": 3.8, "drain_carry_per_sec": 5.6, "drain_idle_per_sec": 0.10,
+				"low_battery_threshold": 22.0, "resume_battery_threshold": 90.0, "depleted_speed_multiplier": 0.45,
+				"upkeep_cost": 9, "sprite_key": "shuttle", "scale": 0.74, "badge_color": "#a78bfa",
+				"role": "express", "express_speed_mult": 1.22, "express_utility_bonus": 16.0,
+				"desc": "急单专精：速度6.4 / 载重1格 / 运送加急单再提速 22%",
+			},
+			"picker": {
+				"id": "picker", "name": "协作拣货臂车", "short_name": "拣货臂", "cost": 210,
+				"speed_cells_per_sec": 3.0, "carry_capacity": 2, "pickup_duration": 0.40, "dropoff_duration": 0.30,
+				"battery_max": 110.0, "drain_move_per_sec": 2.4, "drain_carry_per_sec": 3.8, "drain_idle_per_sec": 0.14,
+				"low_battery_threshold": 30.0, "resume_battery_threshold": 95.0, "depleted_speed_multiplier": 0.40,
+				"upkeep_cost": 9, "sprite_key": "picker", "scale": 0.86, "badge_color": "#f472b6",
+				"role": "pack_assist", "pack_assist_mult": 1.45,
+				"desc": "协同打包：送达拣货站时该单打包提速 45% / 载重2格",
+			},
+			"restocker": {
+				"id": "restocker", "name": "自动补货堆垛机", "short_name": "堆垛机", "cost": 190,
+				"speed_cells_per_sec": 2.6, "carry_capacity": 2, "pickup_duration": 0.50, "dropoff_duration": 0.28,
+				"battery_max": 150.0, "drain_move_per_sec": 2.3, "drain_carry_per_sec": 3.2, "drain_idle_per_sec": 0.18,
+				"low_battery_threshold": 34.0, "resume_battery_threshold": 95.0, "depleted_speed_multiplier": 0.36,
+				"upkeep_cost": 9, "sprite_key": "restocker", "scale": 0.92, "badge_color": "#facc15",
+				"role": "restock", "restock_utility_bonus": 34.0,
+				"desc": "补货专精：自动优先补货任务（效用+34）/ 载重2格 / 高容电池",
+			},
 		},
 		"initial_layout": {
 			"inbound": [[0, 3], [0, 8]],
@@ -1052,6 +1092,7 @@ static func build_default_config() -> Dictionary:
 			"chargers": [[2, 1]],
 			"conveyors": [],
 			"sorters": [],
+			"obstacles": [],
 			"starter_agvs": [[1, 3, "standard"], [1, 8, "fast"]],
 		},
 	}

@@ -90,8 +90,8 @@
     {
       "id": "full_fleet",
       "category": "fleet",
-      "name": "三型齐备",
-      "desc": "集齐 3 型机器人且车队达 6 台",
+      "name": "六型齐备",
+      "desc": "集齐 6 型机器人且车队达 6 台",
       "stat": "fleet_coverage_count",
       "target": 6,
       "unit": "台",

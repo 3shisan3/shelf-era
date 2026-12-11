@@ -62,6 +62,11 @@ def main() -> int:
         help="Optional PNG captured with the M3-2 achievement panel open",
     )
     parser.add_argument(
+        "--map-screenshot",
+        default=None,
+        help="Optional PNG screenshot path captured on the 4th pillar-hub map",
+    )
+    parser.add_argument(
         "--mode-screenshot",
         default="",
         help="Optional PNG captured with the M3-3 game mode modal open (then selects timed challenge)",
@@ -79,6 +84,8 @@ def main() -> int:
         os.makedirs(os.path.dirname(os.path.abspath(args.ach_screenshot)), exist_ok=True)
     if args.mode_screenshot:
         os.makedirs(os.path.dirname(os.path.abspath(args.mode_screenshot)), exist_ok=True)
+    if args.map_screenshot:
+        os.makedirs(os.path.dirname(os.path.abspath(args.map_screenshot)), exist_ok=True)
 
     port = find_free_port()
     srv = subprocess.Popen(
@@ -144,15 +151,14 @@ def main() -> int:
                     print("[FAIL] Canvas bounding box not found")
                     return 1
 
-                # 0. M2-3: Test switching maps via KeyG (Dual Lane Hub -> Regional Center -> Dual Lane Hub)
-                page.keyboard.press("KeyG")
-                page.wait_for_timeout(300)
-                page.keyboard.press("KeyG")
-                page.wait_for_timeout(300)
-                page.keyboard.press("KeyG")
-                page.wait_for_timeout(250)
-                page.keyboard.press("KeyG")
-                page.wait_for_timeout(350)
+                # 0. M2-3/M3-6: Cycle all 4 maps via KeyG, capture the pillar hub when requested
+                for map_i in range(4):
+                    page.keyboard.press("KeyG")
+                    page.wait_for_timeout(300 if map_i < 2 else 350)
+                    if args.map_screenshot and map_i == 2:
+                        page.screenshot(path=args.map_screenshot)
+                        print(f"Map screenshot: {args.map_screenshot} ({os.path.getsize(args.map_screenshot)} bytes)")
+                page.wait_for_timeout(200)
 
                 # 1. Hover over an open warehouse tile (x~42%, y~45%) and click to build a Shelf
                 build_x = box["x"] + box["width"] * 0.42

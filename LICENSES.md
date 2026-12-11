@@ -50,6 +50,9 @@
 | `assets/sprites/agv_standard.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_18.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/agv_fast.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_05.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/agv_heavy.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_33.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_shuttle.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_42.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_picker.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_20.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
+| `assets/sprites/agv_restocker.png` | `kenney-sci-fi-rts` / `PNG/Retina/Unit/scifiUnit_46.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/conveyor_track.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_07.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/sorter_hub.png` | `kenney-sci-fi-rts` / `PNG/Retina/Structure/scifiStructure_04.png` | Kenney | https://kenney.nl/assets/sci-fi-rts | CC0 |
 | `assets/sprites/pad_conveyor.png` | `kenney-sokoban` / `PNG/Retina/Environment/environment_15.png` | Kenney | https://kenney.nl/assets/sokoban | CC0 |
@@ -99,6 +102,10 @@
 | `assets/ui/ico_rush.png` | `kenney-game-icons` / `PNG/White/1x/exclamation.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_bulk.png` | `kenney-game-icons` / `PNG/White/1x/basket.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 | `assets/ui/ico_event_win.png` | `kenney-game-icons` / `PNG/White/1x/trophy.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_vip.png` | `kenney-game-icons` / `PNG/White/1x/medal1.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_night.png` | `kenney-game-icons` / `PNG/White/1x/target.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_return.png` | `kenney-game-icons` / `PNG/White/1x/return.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
+| `assets/ui/ico_transfer.png` | `kenney-game-icons` / `PNG/White/1x/share1.png` | Kenney | https://kenney.nl/assets/game-icons | CC0 |
 
 ### 音效（`assets/audio/`）
 
@@ -123,7 +130,7 @@
 
 | 文件 | 来源 Pack 与说明 | 作者 | 来源 URL | 许可证 |
 |---|---|---|---|---|
-| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 455 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
+| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 662 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
 | `assets/fonts/OFL.txt` | SIL Open Font License 1.1 全文声明 | SIL International / Google Fonts | https://github.com/google/fonts/raw/main/ofl/notosanssc/OFL.txt | OFL |
 
 ## 发布前检查

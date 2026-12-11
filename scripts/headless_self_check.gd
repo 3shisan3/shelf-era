@@ -453,6 +453,88 @@ func _initialize() -> void:
 			break
 	_assert(sim.heavy_batch_trips_total >= 1 and sim.restocked_total >= 2, "M2-2: Heavy pallet carrier executes multi-slot batch restock in one trip (batch_trips=%d, restocked=%d, type=%s)" % [sim.heavy_batch_trips_total, sim.restocked_total, str(heavy_agv["type"])])
 
+	# 12b. M3-4: Robot roster expanded to 6 types (distinct sprites + specialist roles)
+	sim.reset()
+	var roster := sim.get_agv_type_order()
+	_assert(roster.size() >= 6 and roster.has("shuttle") and roster.has("picker") and roster.has("restocker"), "M3-4: 6 robot types loaded from data/agvs.json (%s)" % str(roster))
+	var sprite_keys: Dictionary = {}
+	var roles: Dictionary = {}
+	var all_sprites := true
+	for tid in roster:
+		var tcfg_roster := sim.get_agv_type_cfg(tid)
+		sprite_keys[str(tcfg_roster.get("sprite_key", ""))] = true
+		roles[str(tcfg_roster.get("role", "general"))] = true
+		if not ResourceLoader.exists("res://assets/sprites/agv_%s.png" % str(tcfg_roster.get("sprite_key", ""))):
+			all_sprites = false
+	_assert(sprite_keys.size() == roster.size() and all_sprites, "M3-4: Each robot type has a distinct real sprite asset (%d unique)" % sprite_keys.size())
+	_assert(roles.has("express") and roles.has("pack_assist") and roles.has("restock"), "M3-4: Specialist roles express/pack_assist/restock loaded (%s)" % str(roles.keys()))
+	var cfg_shuttle := sim.get_agv_type_cfg("shuttle")
+	var cfg_picker := sim.get_agv_type_cfg("picker")
+	var cfg_restocker := sim.get_agv_type_cfg("restocker")
+	_assert(float(cfg_shuttle["speed_cells_per_sec"]) > float(cfg_fast["speed_cells_per_sec"]) and float(cfg_shuttle["express_speed_mult"]) > 1.0, "M3-4: Shuttle is fastest (%.1f) and boosts express cargo +%.0f%%" % [float(cfg_shuttle["speed_cells_per_sec"]), (float(cfg_shuttle["express_speed_mult"]) - 1.0) * 100.0])
+	_assert(float(cfg_picker["pack_assist_mult"]) > 1.0 and int(cfg_picker["carry_capacity"]) >= 2, "M3-4: Picker assists packing %.2fx with %d-slot carry" % [float(cfg_picker["pack_assist_mult"]), int(cfg_picker["carry_capacity"])])
+	_assert(float(cfg_restocker["restock_utility_bonus"]) >= 20.0 and int(cfg_restocker["carry_capacity"]) >= 2, "M3-4: Restocker gets +%.0f restock utility with %d-slot carry" % [float(cfg_restocker["restock_utility_bonus"]), int(cfg_restocker["carry_capacity"])])
+
+	sim.gold = 5000
+	var roster_cost := 0
+	for tid in roster:
+		roster_cost += int(sim.get_agv_type_cfg(tid)["cost"])
+	var gold_before_roster := sim.gold
+	var all_bought := true
+	for tid in roster:
+		if not bool(sim.try_buy_agv(tid)["ok"]):
+			all_bought = false
+	var counts6 := sim.get_agv_type_counts()
+	var counts_ok := true
+	for tid in roster:
+		if int(counts6.get(tid, 0)) < 1:
+			counts_ok = false
+	_assert(all_bought and counts_ok and sim.gold == gold_before_roster - roster_cost, "M3-4: All 6 robot types purchasable and deduct JSON prices (-%dG)" % roster_cost)
+
+	# Picker AGV actually shortens the packing job it delivers to a pick station
+	sim.reset()
+	sim.orders.clear()
+	sim.agvs.clear()
+	var ps_cell0: Vector2i = sim.pick_stations.keys()[0]
+	var o_norm := sim._spawn_order("normal")
+	var std_a := sim._spawn_agv_at(Vector2i(1, 3), "standard")
+	std_a["task_type"] = "order_to_pick"
+	std_a["order_id"] = int(o_norm["id"])
+	std_a["pick_station"] = ps_cell0
+	std_a["carrying_sku"] = str(o_norm["sku"])
+	std_a["cargo"] = [{"sku": str(o_norm["sku"]), "packed": false, "order_id": int(o_norm["id"])}]
+	sim._finish_dropoff(std_a)
+	var job_std_mult := 1.0
+	for job in sim.pick_stations[ps_cell0]["jobs"]:
+		if int(job["order_id"]) == int(o_norm["id"]):
+			job_std_mult = float(job["pack_time_mult"])
+	var o_vip := sim._spawn_order("vip")
+	var pk := sim._spawn_agv_at(Vector2i(1, 5), "picker")
+	pk["task_type"] = "order_to_pick"
+	pk["order_id"] = int(o_vip["id"])
+	pk["pick_station"] = ps_cell0
+	pk["carrying_sku"] = str(o_vip["sku"])
+	pk["cargo"] = [{"sku": str(o_vip["sku"]), "packed": false, "order_id": int(o_vip["id"])}]
+	sim._finish_dropoff(pk)
+	var job_pk_mult := 1.0
+	for job in sim.pick_stations[ps_cell0]["jobs"]:
+		if int(job["order_id"]) == int(o_vip["id"]):
+			job_pk_mult = float(job["pack_time_mult"])
+	_assert(job_pk_mult < job_std_mult, "M3-4: Picker AGV cuts packing time of its delivered job (%.2f < %.2f)" % [job_pk_mult, job_std_mult])
+
+	# Restocker is auto-assigned to restock duty
+	sim.reset()
+	sim.orders.clear()
+	sim.agvs.clear()
+	var rest := sim._spawn_agv_at(Vector2i(1, 8), "restocker")
+	sim.inbound_docks[Vector2i(0, 8)]["stock"] = ["elec", "pack"]
+	sim.inbound_docks[Vector2i(0, 8)]["reserved_out"] = []
+	for sc_var in sim.grid.shelf_stock.keys():
+		sim.grid.shelf_stock[sc_var] = []
+		sim.grid.shelf_reserved_in[sc_var] = 0
+	sim._dispatch_tasks()
+	_assert(str(rest["task_type"]) == "restock", "M3-4: Restocker auto-assigned to restock duty (tag=%s)" % str(rest["dispatch_tag"]))
+
 	# 13. M2-3: Multiple Playable Warehouse Maps (>= 3 distinct maps with full dock reachability)
 	sim.reset()
 	var maps_list := sim.get_available_maps()
@@ -469,12 +551,39 @@ func _initialize() -> void:
 				if sim.grid.find_path(ib, ob).is_empty():
 					all_reachable = false
 		_assert(all_reachable and sim.inbound_docks.size() >= 2 and sim.outbound_docks.size() >= 2, "M2-3: Map '%s' passes 100%% inbound->outbound A* reachability (in=%d, out=%d)" % [mid, sim.inbound_docks.size(), sim.outbound_docks.size()])
+		var shelves_reachable := true
+		for shelf_cell_chk in sim.grid.shelf_stock.keys():
+			var shelf_ok := false
+			for adj_cell in sim.grid.get_adjacent_walkable(shelf_cell_chk):
+				for ib_chk in sim.inbound_docks.keys():
+					if not sim.grid.find_path(ib_chk, adj_cell).is_empty():
+						shelf_ok = true
+						break
+				if shelf_ok:
+					break
+			if not shelf_ok:
+				shelves_reachable = false
+		_assert(shelves_reachable, "M2-3: Map '%s' every shelf reachable from inbound docks (pathability gate)" % mid)
 		# Run 60 simulated ticks on each map to confirm simulation runs cleanly
 		sim.set_speed(2.0)
 		for _t in range(60):
 			sim.step(0.05)
 		_assert(not sim.game_over and sim.scheduler_dispatches >= 1, "M2-3: Map '%s' runs cleanly and dispatches tasks (dispatches=%d)" % [mid, sim.scheduler_dispatches])
-	_assert(seen_sizes.size() >= 3, "M2-3: All 3 maps have distinct grid dimensions & strategic layouts (%s)" % str(seen_sizes.keys()))
+	_assert(seen_sizes.size() >= 3, "M2-3: All %d maps have distinct grid dimensions & strategic layouts (%s)" % [maps_list.size(), str(seen_sizes.keys())])
+	# M3-6: 4th map with pillar obstacles + dual partition strips
+	_assert(maps_list.size() >= 4, "M3-6: >= 4 playable maps registered in data/config.json (%d)" % maps_list.size())
+	var pillar_sw := sim.switch_map("pillar_hub")
+	var strip_cells := 0
+	for oc in sim.static_obstacles:
+		if oc.x == 9 or oc.x == 18:
+			strip_cells += 1
+	_assert(bool(pillar_sw["ok"]) and sim.static_obstacles.size() >= 20 and strip_cells >= 20, "M3-6: Pillar hub loads %d static obstacles incl. %d dual-strip cells" % [sim.static_obstacles.size(), strip_cells])
+	var pillar_path_ok := true
+	for ib_p in sim.inbound_docks.keys():
+		for ob_p in sim.outbound_docks.keys():
+			if sim.grid.find_path(ib_p, ob_p).is_empty():
+				pillar_path_ok = false
+	_assert(pillar_path_ok and sim.inbound_docks.size() == 4 and sim.outbound_docks.size() == 4, "M3-6: Pillar hub 4-in/4-out all A* reachable around obstacles")
 	# Restore default map before final checks
 	sim.switch_map("starter_warehouse")
 
@@ -539,6 +648,48 @@ func _initialize() -> void:
 	sim.timeouts_by_type.clear()
 	sim._update_orders(0.05)
 	_assert(sim.timeouts == 1 and sim.gold == pen_gold - 50 and int(sim.timeouts_by_type.get("fragile", 0)) == 1, "M2-5: Fragile order timeout deducts 2x penalty (-50G) & logs per-type timeout")
+
+	# 15b. M3-5: Order system expanded to 8 types (unique badge/color/icon + reverse return flow)
+	sim.reset()
+	var otypes8 := sim.get_order_type_order()
+	_assert(otypes8.size() >= 8 and otypes8.has("vip") and otypes8.has("night") and otypes8.has("return") and otypes8.has("transfer"), "M3-5: 8 order types loaded from data/orders.json (%s)" % str(otypes8))
+	var badges: Dictionary = {}
+	var colors8: Dictionary = {}
+	var icons8: Dictionary = {}
+	for tid in otypes8:
+		var tcfg8 := sim.get_order_type_cfg(tid)
+		badges[str(tcfg8.get("badge", ""))] = true
+		colors8[str(tcfg8.get("color", ""))] = true
+		icons8[str(tcfg8.get("icon", ""))] = true
+	_assert(badges.size() == otypes8.size() and colors8.size() == otypes8.size() and icons8.size() == otypes8.size(), "M3-5: Each order type has unique badge/color/icon (%d/%d/%d)" % [badges.size(), colors8.size(), icons8.size()])
+	for tid in ["vip", "night", "return", "transfer"]:
+		var tcfg_new := sim.get_order_type_cfg(tid)
+		var o_new := sim._spawn_order(tid)
+		var exp_pen_new := maxi(5, int(round(float(base_pen) * float(tcfg_new.get("penalty_mult", 1.0)))))
+		_assert(str(o_new["order_type"]) == tid and int(o_new["qty_required"]) == int(tcfg_new.get("quantity", 1)) and int(o_new["penalty"]) == exp_pen_new, "M3-5: '%s' applies qty=%d & penalty=%dG" % [tid, int(o_new["qty_required"]), int(o_new["penalty"])])
+	var o_rev := sim._spawn_order("return")
+	var ob_cells := sim.grid.get_tiles_of_type(WarehouseGrid.TileType.OUTBOUND)
+	_assert(bool(o_rev.get("reverse", false)) and ob_cells.has(o_rev.get("return_cell", Vector2i(-1, -1))), "M3-5: Return order spawns a reverse task at an outbound dock (%s)" % str(o_rev.get("return_cell")))
+
+	# Reverse return order completes end-to-end: outbound dock -> shelf, no pick station involved
+	sim.reset()
+	sim.orders.clear()
+	sim.agvs.clear()
+	sim.conveyor_items.clear()
+	sim._order_spawn_timer = 99999.0
+	sim.event_cooldown = 99999.0
+	var gold_rev0 := sim.gold
+	var rev_order := sim._spawn_order("return")
+	var rev_agv := sim._spawn_agv_at(Vector2i(1, 3), "standard")
+	rev_agv["battery"] = 100.0
+	sim.set_speed(2.0)
+	var rev_done := false
+	for _tick in range(2000):
+		sim.step(0.05)
+		if sim.orders.is_empty():
+			rev_done = true
+			break
+	_assert(rev_done and sim.completed_orders >= 1 and sim.gold > gold_rev0 and sim.timeouts == 0, "M3-5: Reverse return order completes end-to-end (outbound -> shelf, +%dG, %d restocked)" % [sim.gold - gold_rev0, sim.restocked_total])
 
 	# 16. M2-6: Peak promotion / maintenance / rush events trigger & settle with bonus
 	sim.reset()

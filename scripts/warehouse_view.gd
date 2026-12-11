@@ -39,6 +39,9 @@ var _tex_arrow_green: Texture2D
 var _tex_agv_standard: Texture2D
 var _tex_agv_fast: Texture2D
 var _tex_agv_heavy: Texture2D
+var _tex_agv_shuttle: Texture2D
+var _tex_agv_picker: Texture2D
+var _tex_agv_restocker: Texture2D
 var _tex_crate: Texture2D
 var _tex_floor_locked: Texture2D
 var _tex_hazard_block: Texture2D
@@ -83,6 +86,9 @@ func _load_textures() -> void:
 	_tex_agv_standard = _load_tex("res://assets/sprites/agv_standard.png")
 	_tex_agv_fast = _load_tex("res://assets/sprites/agv_fast.png")
 	_tex_agv_heavy = _load_tex("res://assets/sprites/agv_heavy.png")
+	_tex_agv_shuttle = _load_tex("res://assets/sprites/agv_shuttle.png")
+	_tex_agv_picker = _load_tex("res://assets/sprites/agv_picker.png")
+	_tex_agv_restocker = _load_tex("res://assets/sprites/agv_restocker.png")
 	_tex_crate = _load_tex("res://assets/sprites/crate_neutral.png")
 	_tex_floor_locked = _load_tex("res://assets/sprites/floor_locked.png")
 	_tex_hazard_block = _load_tex("res://assets/sprites/hazard_block.png")
@@ -114,11 +120,14 @@ func _create_2d_quad_mesh() -> ArrayMesh:
 func _setup_multimeshes() -> void:
 	var quad_2d := _create_2d_quad_mesh()
 
-	# M2-2: One MultiMeshInstance2D per robot type (3 draw calls total, distinct real sprites!)
+	# M3-4: One MultiMeshInstance2D per robot type (6 draw calls total, distinct real sprites!)
 	var agv_textures := {
 		"standard": _tex_agv_standard,
 		"fast": _tex_agv_fast,
 		"heavy": _tex_agv_heavy,
+		"shuttle": _tex_agv_shuttle,
+		"picker": _tex_agv_picker,
+		"restocker": _tex_agv_restocker,
 	}
 	for skey in agv_textures.keys():
 		var mm := MultiMesh.new()
@@ -162,10 +171,10 @@ func sync_visuals() -> void:
 
 func _update_multimeshes() -> void:
 	var cs := sim.grid.cell_size
-	var agv_counts: Dictionary = {"standard": 0, "fast": 0, "heavy": 0}
+	var agv_counts: Dictionary = {"standard": 0, "fast": 0, "heavy": 0, "shuttle": 0, "picker": 0, "restocker": 0}
 	var cargo_idx := 0
 
-	# 1. AGV Robots (3 distinct MultiMeshInstance2D layers by robot type)
+	# 1. AGV Robots (6 distinct MultiMeshInstance2D layers by robot type)
 	for agv in sim.agvs:
 		var skey := str(agv.get("sprite_key", agv.get("type", "standard")))
 		if not _agv_mms.has(skey):
@@ -370,6 +379,13 @@ func _draw() -> void:
 
 			# Base floor texture
 			if tile == WarehouseGrid.TileType.LOCKED:
+				if sim != null and sim.static_obstacle_set.has(cell):
+					if _tex_wall != null:
+						draw_texture_rect(_tex_wall, rect, false, Color(0.62, 0.66, 0.72, 1.0))
+						draw_rect(rect.grow(-cs * 0.16), Color(0.18, 0.22, 0.28, 0.42), true)
+					else:
+						draw_rect(rect, Color(0.30, 0.34, 0.40), true)
+					continue
 				if _tex_floor_locked != null:
 					draw_texture_rect(_tex_floor_locked, rect, false, Color(0.26, 0.31, 0.38, 1.0))
 				else:

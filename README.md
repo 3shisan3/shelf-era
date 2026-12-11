@@ -23,6 +23,7 @@
 | 数字键 `1 / 2 / 3 / 4 / 5 / 6` | 货架 / 拣货站 / 充电桩 / 传送带 / 分拣口 / 检视模式 |
 | `R` / `Q` / `E` | 旋转传送带、分拣口铺设方向 |
 | `B` / `N` / `V` | 购买标准 AGV / 高速轻量 AGV / 重载托盘车 |
+| `Z` / `X` / `C` | 购买高速穿梭车 / 协作拣货臂车 / 自动补货堆垛机 |
 | `U` | 设备升级与仓储扩建面板 |
 | `K` | 科技树研发面板（4 分支 12 项） |
 | `J` | 成就与里程碑面板（19 项，达成弹窗 + 持久记录） |
@@ -40,14 +41,14 @@
 
 - `data/config.json`：主入口与经济参数，指向各外部配置表
 - `data/buildings.json`：建筑费用、容量与可通行性
-- `data/agvs.json`：AGV 价格、移速、装卸耗时与上限
-- `data/orders.json`：4 类订单（普通/加急/大宗/易碎温控）权重、时限、奖惩与 SKU 列表
+- `data/agvs.json`：6 种 AGV 的价格、移速、载重、能耗、专精角色与上限
+- `data/orders.json`：8 类订单（普通/加急/大宗/温控/尊享 VIP/夜间预约/退货入库/跨仓调拨）权重、时限、奖惩、图标与 SKU 列表
 - `data/upgrades.json`：货架扩容 / 拣货提速 / AGV 提速 / 电池扩容的等级与成本曲线
 - `data/events.json`：大促爆单潮 / 检修禁行 / 急单冲刺的周期、时长与结算奖励
 - `data/tech.json`：4 大分支 12 项科技的研发成本、前置关系与即时增益
 - `data/achievements.json`：5 类 19 项成就的名称、条件统计键、目标值与图标
 - `data/difficulty.json`：营业日长度、递增曲线与 3 种游戏模式（标准/无尽/限时冲榜）参数
-- `data/maps/*.json`：3 张仓库地图的尺寸、码头、初始设施与扩建区布局
+- `data/maps/*.json`：4 张仓库地图的尺寸、码头、初始设施、立柱障碍与扩建区布局
 
 ## 构建与导出（Godot 4.7.2）
 
@@ -58,7 +59,7 @@
 # 2. 本地 headless 启动自检（退出码 0、无脚本错误）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300
 
-# 3. 仓库逻辑、升级/订单/事件/科技树/成就/难度模式 Headless 自检（131 项）
+# 3. 仓库逻辑、6 机器人/8 订单/地图可达性/升级/事件/科技树/成就/难度模式 Headless 自检
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/headless_self_check.gd
 
 # 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）

@@ -29,6 +29,12 @@
       "name": "大型区域分拨中心",
       "path": "res://data/maps/regional_center.json",
       "desc": "26×18（含2个南翼扩建区）· 四进四出三干线 · 适合满级设备大规模运营"
+    },
+    {
+      "id": "pillar_hub",
+      "name": "立柱分区枢纽仓",
+      "path": "res://data/maps/pillar_hub.json",
+      "desc": "28×18（含2个南翼扩建区）· 双隔离带三分区 + 立柱障碍 · 4进4出，考验绕柱寻路与跨区调度"
     }
   ],
   "economy": {
