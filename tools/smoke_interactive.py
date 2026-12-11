@@ -61,6 +61,11 @@ def main() -> int:
         default="",
         help="Optional PNG captured with the M3-2 achievement panel open",
     )
+    parser.add_argument(
+        "--mode-screenshot",
+        default="",
+        help="Optional PNG captured with the M3-3 game mode modal open (then selects timed challenge)",
+    )
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(os.path.abspath(args.screenshot)), exist_ok=True)
@@ -72,6 +77,8 @@ def main() -> int:
         os.makedirs(os.path.dirname(os.path.abspath(args.tech_screenshot)), exist_ok=True)
     if args.ach_screenshot:
         os.makedirs(os.path.dirname(os.path.abspath(args.ach_screenshot)), exist_ok=True)
+    if args.mode_screenshot:
+        os.makedirs(os.path.dirname(os.path.abspath(args.mode_screenshot)), exist_ok=True)
 
     port = find_free_port()
     srv = subprocess.Popen(
@@ -224,6 +231,19 @@ def main() -> int:
                     print(f"Achievement screenshot: {args.ach_screenshot} ({os.path.getsize(args.ach_screenshot)} bytes)")
                     page.keyboard.press("KeyJ")
                     page.wait_for_timeout(200)
+
+                # 4d. M3-3: Open the mode-select modal (P), capture it, then pick timed challenge (3rd row)
+                if args.mode_screenshot:
+                    page.keyboard.press("KeyP")
+                    page.wait_for_timeout(500)
+                    page.screenshot(path=args.mode_screenshot)
+                    print(f"Mode screenshot: {args.mode_screenshot} ({os.path.getsize(args.mode_screenshot)} bytes)")
+                    mode_btn_x = box["x"] + box["width"] * 0.684
+                    mode_btn_y = box["y"] + box["height"] * 0.533
+                    page.mouse.click(mode_btn_x, mode_btn_y)
+                    page.wait_for_timeout(800)
+                    page.screenshot(path=args.mode_screenshot.replace(".png", "-after.png"))
+                    print(f"Mode-after screenshot: {args.mode_screenshot.replace('.png', '-after.png')}")
 
                 # 5. M2-6: Close the upgrade panel, keep running and capture the peak event banner
                 if args.event_screenshot:

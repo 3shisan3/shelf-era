@@ -174,6 +174,20 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		ach_raw = root_cfg["achievements"]
 	var ach_cfg := _validate_achievements(ach_raw, warnings)
 
+	# 4f. Difficulty curve & game modes (M3-3: external file or inline)
+	var diff_raw: Dictionary = {}
+	if files_cfg.has("difficulty"):
+		var df_path := str(files_cfg["difficulty"])
+		var df_res := _read_json_dict(df_path)
+		if bool(df_res["ok"]):
+			diff_raw = df_res["data"]
+		else:
+			used_fallback = true
+			warnings.append("Difficulty fallback (%s): %s" % [df_path, str(df_res["error"])])
+	elif typeof(root_cfg.get("difficulty")) == TYPE_DICTIONARY:
+		diff_raw = root_cfg["difficulty"]
+	var diff_cfg := _validate_difficulty(diff_raw, warnings)
+
 	# 5. Map layout + grid (external map file or inline)
 	var map_raw: Dictionary = {}
 	var map_path := map_override_path if map_override_path != "" else str(files_cfg.get("default_map", ""))
@@ -219,6 +233,7 @@ static func load_bundle(config_path: String = DEFAULT_CONFIG_PATH, map_override_
 		"events": events_cfg,
 		"tech": tech_cfg,
 		"achievements": ach_cfg,
+		"difficulty": diff_cfg,
 		"initial_layout": validated_map["initial_layout"],
 	}
 
@@ -692,6 +707,53 @@ static func _validate_achievements(raw: Dictionary, warnings: Array[String]) -> 
 			seen[aid] = true
 
 	return {"categories": cats_out, "items": items_out}
+
+
+static func _validate_difficulty(raw: Dictionary, warnings: Array[String]) -> Dictionary:
+	var out := {
+		"day_length_sec": _valid_float(raw, "day_length_sec", 60.0, 15.0, 600.0, warnings),
+		"max_day": _valid_int(raw, "max_day", 12, 2, 99, warnings),
+		"spawn_decay_per_day": _valid_float(raw, "spawn_decay_per_day", 0.90, 0.60, 1.0, warnings),
+		"max_active_growth_per_day": _valid_float(raw, "max_active_growth_per_day", 0.8, 0.0, 8.0, warnings),
+		"max_active_cap": _valid_int(raw, "max_active_cap", 14, 2, 64, warnings),
+		"complexity_growth_per_day": _valid_float(raw, "complexity_growth_per_day", 0.16, 0.0, 2.0, warnings),
+		"modes": [],
+	}
+	var modes_out: Array = []
+	var seen: Dictionary = {}
+	var raw_modes: Variant = raw.get("modes", [])
+	if typeof(raw_modes) == TYPE_ARRAY:
+		for m in raw_modes:
+			if typeof(m) != TYPE_DICTIONARY:
+				continue
+			var mid := str(m.get("id", ""))
+			if mid == "" or seen.has(mid):
+				if mid != "":
+					warnings.append("Duplicate/invalid game mode '%s'" % mid)
+				continue
+			seen[mid] = true
+			modes_out.append({
+				"id": mid,
+				"name": str(m.get("name", mid)),
+				"short_name": str(m.get("short_name", m.get("name", mid))),
+				"color": str(m.get("color", "#38bdf8")),
+				"desc": str(m.get("desc", "")),
+				"time_limit_sec": _valid_float(m, "time_limit_sec", 0.0, 0.0, 7200.0, warnings),
+				"max_timeouts": _valid_int(m, "max_timeouts", 5, 1, 9999, warnings),
+				"starting_gold": _valid_int(m, "starting_gold", 320, 0, 1000000, warnings),
+				"spawn_mult": _valid_float(m, "spawn_mult", 1.0, 0.3, 3.0, warnings),
+				"reward_mult": _valid_float(m, "reward_mult", 1.0, 0.5, 5.0, warnings),
+				"difficulty_growth": _valid_float(m, "difficulty_growth", 1.0, 0.0, 3.0, warnings),
+			})
+	if modes_out.is_empty():
+		warnings.append("Difficulty table has no valid modes; using built-in standard mode")
+		modes_out.append({
+			"id": "standard", "name": "标准经营", "short_name": "标准", "color": "#38bdf8",
+			"desc": "经典经营模式", "time_limit_sec": 0.0, "max_timeouts": 5, "starting_gold": 320,
+			"spawn_mult": 1.0, "reward_mult": 1.0, "difficulty_growth": 1.0,
+		})
+	out["modes"] = modes_out
+	return out
 
 
 static func _validate_point_list(raw_list: Variant, w: int, h: int, label: String, warnings: Array[String]) -> Array:

@@ -8,7 +8,8 @@
     "events": "res://data/events.json",
     "default_map": "res://data/maps/starter_warehouse.json",
     "tech": "res://data/tech.json",
-    "achievements": "res://data/achievements.json"
+    "achievements": "res://data/achievements.json",
+    "difficulty": "res://data/difficulty.json"
   },
   "maps": [
     {

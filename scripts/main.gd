@@ -45,6 +45,7 @@ var _btn_pause: Button
 var _btn_mute: Button
 var _btn_map: Button
 var _btn_rotate: Button
+var _btn_mode: Button
 var _agv_buy_buttons: Dictionary = {} # type_id -> Button
 var _btn_upgrades: Button
 var _btn_tech: Button
@@ -108,8 +109,16 @@ var _pause_stats_lbl: Label
 var _pause_speed_btn: Button
 
 var _gameover_overlay: ColorRect
+var _gameover_title_label: Label
 var _gameover_reason_label: Label
 var _gameover_stats_label: Label
+
+# M3-3: Game mode selection
+var _mode_visible: bool = false
+var _mode_prev_paused: bool = false
+var _mode_overlay: ColorRect
+var _mode_list_box: VBoxContainer
+var _last_day_seen: int = 1
 
 
 func _ready() -> void:
@@ -414,6 +423,135 @@ func _on_toggle_ach_panel() -> void:
 	_refresh_hud(true)
 
 
+func _on_toggle_mode_panel() -> void:
+	if _mode_visible:
+		_close_mode_panel(true)
+		return
+	_mode_prev_paused = sim.paused
+	if not sim.game_over:
+		sim.paused = true
+	_mode_visible = true
+	if _mode_overlay != null:
+		_mode_overlay.visible = true
+	_rebuild_mode_rows()
+	sfx.play("click", -9.0)
+	_refresh_hud(true)
+
+
+func _close_mode_panel(restore_pause: bool = true) -> void:
+	_mode_visible = false
+	if _mode_overlay != null:
+		_mode_overlay.visible = false
+	if restore_pause and not sim.game_over:
+		sim.paused = _mode_prev_paused
+	sfx.play("click", -10.0)
+	_refresh_hud(true)
+
+
+func _on_select_mode(mode_id: String) -> void:
+	var res := sim.start_mode(mode_id)
+	if not bool(res.get("ok", false)):
+		sfx.play("error")
+		_show_toast(str(res.get("reason", "无法切换模式")))
+		return
+	_mode_visible = false
+	if _mode_overlay != null:
+		_mode_overlay.visible = false
+	sim.paused = false
+	_last_day_seen = 1
+	sfx.play("event_warn", -8.0)
+	_center_camera()
+	_refresh_map_button()
+	_refresh_speed_buttons()
+	_rebuild_upgrade_panel_rows()
+	if _tech_visible:
+		_rebuild_tech_panel_rows()
+	if _ach_visible:
+		_rebuild_ach_panel_rows()
+	_refresh_hud(true)
+	_show_toast("已进入%s：第 1 天开始" % sim.get_current_mode_name())
+
+
+func _rebuild_mode_rows() -> void:
+	if _mode_list_box == null:
+		return
+	for child in _mode_list_box.get_children():
+		child.queue_free()
+	for m in sim.get_mode_list():
+		var mid := str(m.get("id", ""))
+		var mcol := Color.from_string(str(m.get("color", "#38bdf8")), Color(0.35, 0.85, 1.0))
+		var is_current := mid == sim.game_mode
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override(
+			"panel",
+			_make_flat_style(
+				Color(0.13, 0.18, 0.27, 0.96),
+				mcol if is_current else Color(0.28, 0.36, 0.48, 0.9),
+				8, 10, 7
+			)
+		)
+		_mode_list_box.add_child(card)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		card.add_child(row)
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 2)
+		row.add_child(info)
+
+		var name_lbl := Label.new()
+		name_lbl.text = "%s%s" % [str(m.get("name", mid)), "（当前）" if is_current else ""]
+		name_lbl.add_theme_font_size_override("font_size", 14)
+		name_lbl.add_theme_color_override("font_color", mcol if is_current else mcol.lightened(0.2))
+		info.add_child(name_lbl)
+
+		var desc_lbl := Label.new()
+		desc_lbl.text = str(m.get("desc", ""))
+		desc_lbl.add_theme_font_size_override("font_size", 10)
+		desc_lbl.add_theme_color_override("font_color", Color(0.72, 0.82, 0.92))
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info.add_child(desc_lbl)
+
+		var tlim := float(m.get("time_limit_sec", 0.0))
+		var rule_tag := "限时 %d 秒冲榜" % int(tlim) if tlim > 0.0 else ("无尽营业 · 超时上限 %d" % int(m.get("max_timeouts", 5)))
+		var meta_lbl := Label.new()
+		meta_lbl.text = "起始 %dG · %s · 营收倍率 %.2fx" % [
+			int(m.get("starting_gold", 320)), rule_tag, float(m.get("reward_mult", 1.0))
+		]
+		meta_lbl.add_theme_font_size_override("font_size", 10)
+		meta_lbl.add_theme_color_override("font_color", Color(0.56, 0.72, 0.86))
+		info.add_child(meta_lbl)
+
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(72, 34)
+		btn.text = "重开" if is_current else "开始"
+		_apply_button_theme(btn, "yellow" if is_current else "green", Color(0.10, 0.12, 0.10), true, true)
+		var cap_mid := mid
+		btn.pressed.connect(func() -> void: _on_select_mode(cap_mid))
+		row.add_child(btn)
+
+
+func _refresh_mode_button() -> void:
+	if _btn_mode == null:
+		return
+	var m := sim.get_current_mode_cfg()
+	var short_name := str(m.get("short_name", sim.get_current_mode_name()))
+	var day := sim.get_day_index()
+	_btn_mode.text = "[P]%s·%d天" % [short_name, day]
+	var rule_desc := "限时冲榜" if sim.time_limit_sec > 0.0 else ("无尽营业" if int(m.get("max_timeouts", 5)) >= 999 else "标准规则")
+	_btn_mode.tooltip_text = "%s（%s）\n%s\n当前第 %d 天：订单间隔 %.2f 秒 · 同时最多 %d 单 · 复杂度 %.2fx" % [
+		str(m.get("name", "标准经营")),
+		rule_desc,
+		str(m.get("desc", "")),
+		day,
+		sim.get_order_spawn_interval(),
+		sim.get_order_max_active(),
+		sim.get_complexity_mult(),
+	]
+
+
 func _handle_camera_pan(delta: float) -> void:
 	if sim.game_over:
 		return
@@ -525,6 +663,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					sfx.play("error")
 					_show_toast(str(res["reason"]))
 	elif event is InputEventKey and event.pressed and not event.echo:
+		if _mode_visible and event.keycode != KEY_P and event.keycode != KEY_ESCAPE:
+			return
 		match event.keycode:
 			KEY_1:
 				_select_tool("shelf")
@@ -537,7 +677,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_5:
 				_select_tool("sorter")
 			KEY_6, KEY_ESCAPE:
-				_select_tool("")
+				if _mode_visible:
+					_close_mode_panel()
+				else:
+					_select_tool("")
 			KEY_B:
 				_on_buy_agv("standard")
 			KEY_N:
@@ -554,6 +697,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_toggle_upgrades_panel()
 			KEY_K:
 				_on_toggle_tech_panel()
+			KEY_P:
+				_on_toggle_mode_panel()
 			KEY_J:
 				_on_toggle_ach_panel()
 			KEY_T:
@@ -805,8 +950,8 @@ func _on_cycle_map() -> void:
 func _refresh_map_button() -> void:
 	if _btn_map == null:
 		return
-	_btn_map.text = "[G]%s" % sim.get_current_map_name()
-	var lines: Array[String] = ["点击或按 G 切换仓库地图："]
+	_btn_map.text = "[G]地图"
+	var lines: Array[String] = ["当前：%s" % sim.get_current_map_name(), "点击或按 G 切换仓库地图："]
 	for m in sim.get_available_maps():
 		var mark := "▶ " if str(m.get("id", "")) == sim.get_current_map_id() else "  "
 		lines.append("%s%s：%s" % [mark, str(m.get("name", "")), str(m.get("desc", ""))])
@@ -815,6 +960,7 @@ func _refresh_map_button() -> void:
 
 func _on_restart() -> void:
 	sim.reset()
+	_last_day_seen = 1
 	sfx.play("toggle")
 	_center_camera()
 	_refresh_speed_buttons()
@@ -946,7 +1092,7 @@ func _build_hud() -> void:
 	_hud_root.add_child(top_panel)
 
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 14)
+	top_row.add_theme_constant_override("separation", 10)
 	top_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_panel.add_child(top_row)
 
@@ -963,6 +1109,14 @@ func _build_hud() -> void:
 	_btn_map.pressed.connect(_on_cycle_map)
 	top_row.add_child(_btn_map)
 	_refresh_map_button()
+
+	_btn_mode = Button.new()
+	_btn_mode.name = "BtnMode"
+	_btn_mode.text = "[P]标准·1天"
+	_btn_mode.tooltip_text = "选择游戏模式 (P)：标准经营 / 无尽模式 / 限时冲榜"
+	_apply_button_theme(_btn_mode, "grey", Color(0.10, 0.14, 0.20), true, true)
+	_btn_mode.pressed.connect(_on_toggle_mode_panel)
+	top_row.add_child(_btn_mode)
 
 	# Metric pills (Gold, Delivered, Reputation/Timeouts, AGVs)
 	var gold_group := HBoxContainer.new()
@@ -1651,11 +1805,11 @@ func _build_hud() -> void:
 	go_box.add_child(go_hdr)
 	go_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_warning"), 24, Color(0.98, 0.38, 0.40)))
 
-	var go_title := Label.new()
-	go_title.text = "班次失败 · 游戏结束"
-	go_title.add_theme_font_size_override("font_size", 20)
-	go_title.add_theme_color_override("font_color", Color(0.99, 0.44, 0.44))
-	go_hdr.add_child(go_title)
+	_gameover_title_label = Label.new()
+	_gameover_title_label.text = "班次失败 · 游戏结束"
+	_gameover_title_label.add_theme_font_size_override("font_size", 20)
+	_gameover_title_label.add_theme_color_override("font_color", Color(0.99, 0.44, 0.44))
+	go_hdr.add_child(_gameover_title_label)
 
 	_gameover_reason_label = Label.new()
 	_gameover_reason_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1677,6 +1831,14 @@ func _build_hud() -> void:
 	_apply_button_theme(go_btn, "green")
 	go_btn.pressed.connect(_on_restart)
 	go_box.add_child(go_btn)
+
+	var go_mode_btn := Button.new()
+	go_mode_btn.name = "BtnGameOverMode"
+	go_mode_btn.text = "切换游戏模式 (P)"
+	go_mode_btn.icon = _ui_tex.get("ico_list")
+	_apply_button_theme(go_mode_btn, "blue", Color(0.97, 0.99, 1.0))
+	go_mode_btn.pressed.connect(_on_toggle_mode_panel)
+	go_box.add_child(go_mode_btn)
 
 	# --- ACHIEVEMENT UNLOCK POPUP (M3-2, auto-hide, drawn above all HUD) ---
 	_ach_popup = PanelContainer.new()
@@ -1720,6 +1882,66 @@ func _build_hud() -> void:
 	_ach_popup_desc.add_theme_font_size_override("font_size", 11)
 	_ach_popup_desc.add_theme_color_override("font_color", Color(0.94, 0.92, 0.84))
 	ach_pop_info.add_child(_ach_popup_desc)
+
+	# --- GAME MODE SELECT MODAL (M3-3, toggle with P) ---
+	_mode_overlay = ColorRect.new()
+	_mode_overlay.name = "ModeOverlay"
+	_mode_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mode_overlay.color = Color(0.03, 0.04, 0.07, 0.78)
+	_mode_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mode_overlay.visible = false
+	_hud_root.add_child(_mode_overlay)
+
+	var mode_card := PanelContainer.new()
+	mode_card.name = "ModeCard"
+	mode_card.anchor_left = 0.5
+	mode_card.anchor_right = 0.5
+	mode_card.anchor_top = 0.5
+	mode_card.anchor_bottom = 0.5
+	mode_card.offset_left = -292
+	mode_card.offset_right = 292
+	mode_card.offset_top = -222
+	mode_card.offset_bottom = 222
+	mode_card.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.10, 0.14, 0.21, 0.98), 16, 16, 16, 16, 20, 16)
+	)
+	_mode_overlay.add_child(mode_card)
+
+	var mode_outer := VBoxContainer.new()
+	mode_outer.add_theme_constant_override("separation", 8)
+	mode_card.add_child(mode_outer)
+
+	var mode_hdr := HBoxContainer.new()
+	mode_hdr.add_theme_constant_override("separation", 7)
+	mode_outer.add_child(mode_hdr)
+	mode_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_list"), 20, Color(0.56, 0.86, 1.0)))
+
+	var mode_title := Label.new()
+	mode_title.text = "选择游戏模式 (P)"
+	mode_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mode_title.add_theme_font_size_override("font_size", 17)
+	mode_title.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0))
+	mode_hdr.add_child(mode_title)
+
+	var btn_close_mode := Button.new()
+	btn_close_mode.text = "×"
+	_apply_button_theme(btn_close_mode, "grey")
+	btn_close_mode.custom_minimum_size = Vector2(30, 26)
+	btn_close_mode.pressed.connect(_on_toggle_mode_panel)
+	mode_hdr.add_child(btn_close_mode)
+
+	var mode_sub := Label.new()
+	mode_sub.text = "切换模式会重置当前班次；订单密度与复杂度随营业天数自动提升。"
+	mode_sub.add_theme_font_size_override("font_size", 11)
+	mode_sub.add_theme_color_override("font_color", Color(0.68, 0.80, 0.92))
+	mode_outer.add_child(mode_sub)
+
+	_mode_list_box = VBoxContainer.new()
+	_mode_list_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_mode_list_box.add_theme_constant_override("separation", 8)
+	mode_outer.add_child(_mode_list_box)
+	_rebuild_mode_rows()
 
 
 func _refresh_tool_buttons() -> void:
@@ -2307,7 +2529,16 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		var inv := sim.get_total_inventory_summary()
 		_lbl_stock.text = "库存 %d/%d" % [int(inv["stock"]), int(inv["capacity"])]
 	var speed_tag := "2x" if sim.sim_speed >= 1.5 else "1x"
-	_lbl_status.text = "已暂停" if sim.paused else ("已结束" if sim.game_over else "运行 %s" % speed_tag)
+	if sim.time_limit_sec > 0.0 and not sim.game_over:
+		_lbl_status.text = "剩%ds · %s" % [int(ceil(sim.remaining_time)), "暂停" if sim.paused else speed_tag]
+	else:
+		_lbl_status.text = "已暂停" if sim.paused else ("已结束" if sim.game_over else "运行 %s" % speed_tag)
+	_refresh_mode_button()
+	var day_now := sim.get_day_index()
+	if day_now != _last_day_seen:
+		if day_now > _last_day_seen and not sim.game_over:
+			_show_toast("第 %d 天：订单密度与复杂度提升" % day_now)
+		_last_day_seen = day_now
 
 	_btn_pause.text = "继续" if sim.paused else "暂停"
 	_btn_pause.icon = _ui_tex.get("ico_play") if sim.paused else _ui_tex.get("ico_pause")
@@ -2523,7 +2754,14 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 	if _gameover_overlay != null:
 		_gameover_overlay.visible = sim.game_over
 		if sim.game_over:
+			var completed_mode := sim.game_over_kind == "complete"
+			if _gameover_title_label != null:
+				_gameover_title_label.text = "挑战结束 · 本局完成" if completed_mode else "班次失败 · 游戏结束"
+				_gameover_title_label.add_theme_color_override(
+					"font_color",
+					Color(0.99, 0.84, 0.36) if completed_mode else Color(0.99, 0.44, 0.44)
+				)
 			_gameover_reason_label.text = sim.game_over_reason
-			_gameover_stats_label.text = "已交付：%d  |  超时：%d/%d  |  总收入：%dG  |  时长：%.0f秒" % [
-				sim.completed_orders, sim.timeouts, sim.max_timeouts, sim.total_earned, sim.elapsed_time
+			_gameover_stats_label.text = "模式：%s · 第 %d 天  |  已交付：%d  |  超时：%d/%d  |  总收入：%dG  |  时长：%.0f秒" % [
+				sim.get_current_mode_name(), sim.get_day_index(), sim.completed_orders, sim.timeouts, sim.max_timeouts, sim.total_earned, sim.elapsed_time
 			]

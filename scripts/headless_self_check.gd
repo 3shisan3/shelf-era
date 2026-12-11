@@ -707,6 +707,45 @@ func _initialize() -> void:
 	else:
 		_assert(false, "M3-2: found at least 2 open floor cells for build-counter test")
 
+	# 19. M3-3: Game modes & dynamic difficulty curve
+	sim.reset()
+	var modes := sim.get_mode_list()
+	var mode_ids: Dictionary = {}
+	var modes_ok := modes.size() >= 3
+	for m in modes:
+		var mid := str(m.get("id", ""))
+		if mid == "" or mode_ids.has(mid):
+			modes_ok = false
+		mode_ids[mid] = true
+	_assert(modes_ok and mode_ids.has("standard") and mode_ids.has("endless") and mode_ids.has("challenge"), "M3-3: >= 3 selectable modes loaded from data/difficulty.json (standard/endless/challenge)")
+
+	var std_res := sim.start_mode("standard")
+	_assert(bool(std_res["ok"]) and sim.game_mode == "standard" and sim.gold == 320 and sim.max_timeouts == 5 and sim.time_limit_sec == 0.0, "M3-3: standard mode applies 320G / 5 timeouts / no time limit")
+	var day1_interval := sim.get_order_spawn_interval()
+	var day1_max := sim.get_order_max_active()
+
+	var endless_res := sim.start_mode("endless")
+	_assert(bool(endless_res["ok"]) and sim.gold == 360 and sim.max_timeouts >= 999 and sim.get_current_mode_name() == "无尽模式", "M3-3: endless mode removes timeout cap and starts at 360G")
+	sim.elapsed_time = sim.get_day_length() * 4.0
+	var day5_interval := sim.get_order_spawn_interval()
+	var day5_max := sim.get_order_max_active()
+	_assert(sim.get_day_index() == 5 and day5_interval < day1_interval and day5_max > day1_max and sim.get_complexity_mult() > 1.0, "M3-3: difficulty ramps with days (day5 interval %.2fs < %.2fs, max %d > %d, complexity %.2fx)" % [day5_interval, day1_interval, day5_max, day1_max, sim.get_complexity_mult()])
+
+	var std_first_reward := 0
+	var std_mode_res := sim.start_mode("standard")
+	if bool(std_mode_res["ok"]) and sim.orders.size() > 0:
+		std_first_reward = int(sim.orders[0]["reward"])
+	var chal_res := sim.start_mode("challenge")
+	var chal_first_reward := int(sim.orders[0]["reward"]) if sim.orders.size() > 0 else 0
+	_assert(bool(chal_res["ok"]) and sim.time_limit_sec == 180.0 and is_equal_approx(sim.remaining_time, 180.0), "M3-3: challenge mode starts a 180s timed run")
+	_assert(chal_first_reward > std_first_reward, "M3-3: challenge mode raises order rewards (%dG -> %dG)" % [std_first_reward, chal_first_reward])
+	sim.remaining_time = 0.1
+	sim.step(0.2)
+	_assert(sim.game_over and sim.game_over_kind == "complete" and str(sim.game_over_reason).contains("限时冲榜"), "M3-3: timed run ends as completed with score summary (%s)" % sim.game_over_reason)
+
+	sim.start_mode("standard")
+	_assert(sim.game_mode == "standard" and sim.gold == 320 and sim.completed_orders == 0 and not sim.game_over, "M3-3: switching back to standard resets the run cleanly")
+
 	# 14. Pause freezes simulation elapsed time
 	var t_before := sim.elapsed_time
 	sim.paused = true

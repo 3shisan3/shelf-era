@@ -17,9 +17,16 @@ var total_earned: int = 0
 
 var game_over: bool = false
 var game_over_reason: String = ""
+var game_over_kind: String = "fail" # "fail" 或 "complete"（限时模式结算）
 var paused: bool = false
 var sim_speed: float = 1.0
 var elapsed_time: float = 0.0
+
+# M3-3: Dynamic difficulty & game modes
+var game_mode: String = "standard"
+var mode_name: String = "标准经营"
+var time_limit_sec: float = 0.0
+var remaining_time: float = 0.0
 
 var agvs: Array[Dictionary] = []
 var orders: Array[Dictionary] = []
@@ -159,6 +166,7 @@ func reset() -> void:
 	var econ_cfg: Dictionary = config.get("economy", {})
 	gold = int(econ_cfg.get("starting_gold", 320))
 	max_timeouts = int(econ_cfg.get("max_timeouts", 5))
+	_apply_mode_config()
 	completed_orders = 0
 	packed_orders_total = 0
 	restocked_total = 0
@@ -265,7 +273,7 @@ func reset() -> void:
 	_apply_initial_layout()
 
 	var orders_cfg: Dictionary = config.get("orders", {})
-	_order_spawn_timer = float(orders_cfg.get("spawn_interval", 4.4))
+	_order_spawn_timer = get_order_spawn_interval()
 	var initial_count := int(orders_cfg.get("initial_count", 3))
 	var init_types: Array = orders_cfg.get("initial_types", [])
 	for i in range(initial_count):
@@ -273,6 +281,114 @@ func reset() -> void:
 		_spawn_order(forced)
 
 	_dispatch_tasks()
+
+
+# --- M3-3: Game modes & dynamic difficulty curve ---
+
+func get_difficulty_cfg() -> Dictionary:
+	var cfg: Variant = config.get("difficulty", {})
+	return cfg if typeof(cfg) == TYPE_DICTIONARY else {}
+
+
+func get_mode_list() -> Array:
+	var modes: Variant = get_difficulty_cfg().get("modes", [])
+	return modes if typeof(modes) == TYPE_ARRAY else []
+
+
+func get_mode_cfg(mode_id: String) -> Dictionary:
+	for m in get_mode_list():
+		if typeof(m) == TYPE_DICTIONARY and str(m.get("id", "")) == mode_id:
+			return m
+	return {}
+
+
+func get_current_mode_cfg() -> Dictionary:
+	var m := get_mode_cfg(game_mode)
+	if m.is_empty() and not get_mode_list().is_empty():
+		m = get_mode_list()[0]
+	return m
+
+
+func get_mode_name(mode_id: String) -> String:
+	var m := get_mode_cfg(mode_id)
+	return str(m.get("name", mode_id))
+
+
+func get_current_mode_name() -> String:
+	return mode_name
+
+
+func start_mode(mode_id: String) -> Dictionary:
+	var m := get_mode_cfg(mode_id)
+	if m.is_empty():
+		return {"ok": false, "reason": "未知游戏模式"}
+	game_mode = str(m.get("id", mode_id))
+	reset()
+	return {"ok": true, "mode": game_mode, "name": mode_name}
+
+
+func _apply_mode_config() -> void:
+	var m := get_current_mode_cfg()
+	if m.is_empty():
+		game_mode = "standard"
+		mode_name = "标准经营"
+		time_limit_sec = 0.0
+		remaining_time = 0.0
+		game_over_kind = "fail"
+		return
+	game_mode = str(m.get("id", "standard"))
+	mode_name = str(m.get("name", game_mode))
+	gold = int(m.get("starting_gold", gold))
+	max_timeouts = int(m.get("max_timeouts", max_timeouts))
+	time_limit_sec = float(m.get("time_limit_sec", 0.0))
+	remaining_time = time_limit_sec
+	game_over_kind = "fail"
+
+
+func get_day_length() -> float:
+	return maxf(15.0, float(get_difficulty_cfg().get("day_length_sec", 60.0)))
+
+
+func get_day_index() -> int:
+	var max_day := maxi(2, int(get_difficulty_cfg().get("max_day", 12)))
+	var d := 1 + int(floor(elapsed_time / get_day_length()))
+	return clampi(d, 1, max_day)
+
+
+func get_difficulty_progress() -> float:
+	var growth := float(get_current_mode_cfg().get("difficulty_growth", 1.0))
+	return float(get_day_index() - 1) * growth
+
+
+func get_order_spawn_interval() -> float:
+	var base := float(config.get("orders", {}).get("spawn_interval", 4.2))
+	var mode_mult := float(get_current_mode_cfg().get("spawn_mult", 1.0))
+	var decay := float(get_difficulty_cfg().get("spawn_decay_per_day", 0.90))
+	return maxf(0.75, base * mode_mult * pow(decay, get_difficulty_progress()))
+
+
+func get_order_max_active() -> int:
+	var base := int(config.get("orders", {}).get("max_active", 6))
+	var growth := float(get_difficulty_cfg().get("max_active_growth_per_day", 0.8))
+	var cap := maxi(2, int(get_difficulty_cfg().get("max_active_cap", 14)))
+	return mini(cap, base + int(floor(get_difficulty_progress() * growth)))
+
+
+func get_complexity_mult() -> float:
+	var growth := float(get_difficulty_cfg().get("complexity_growth_per_day", 0.16))
+	return 1.0 + get_difficulty_progress() * growth
+
+
+func get_mode_status() -> Dictionary:
+	return {
+		"id": game_mode,
+		"name": mode_name,
+		"day": get_day_index(),
+		"time_limit": time_limit_sec,
+		"remaining": remaining_time,
+		"score": total_earned,
+		"kind": game_over_kind,
+	}
 
 
 func _register_pick_station(cell: Vector2i) -> void:
@@ -1561,6 +1677,12 @@ func step(delta: float) -> void:
 	var dt := delta * sim_speed
 	elapsed_time += dt
 
+	if time_limit_sec > 0.0:
+		remaining_time = maxf(0.0, remaining_time - dt)
+		if remaining_time <= 0.0:
+			_finish_timed_mode()
+			return
+
 	_update_docks(dt)
 	_prune_chargers()
 	_update_pick_stations(dt)
@@ -2634,9 +2756,8 @@ func _settle_active_event() -> void:
 # --- Orders (M2-5: 4 Differentiated Order Types) ---
 
 func _update_orders(dt: float) -> void:
-	var orders_cfg: Dictionary = config.get("orders", {})
-	var max_active := int(orders_cfg.get("max_active", 6))
-	var spawn_interval := float(orders_cfg.get("spawn_interval", 4.4))
+	var max_active := get_order_max_active()
+	var spawn_interval := get_order_spawn_interval()
 	if event_state == "active":
 		spawn_interval *= float(current_event_cfg.get("spawn_interval_mult", 1.0))
 		max_active += int(current_event_cfg.get("extra_max_active", 0))
@@ -2645,8 +2766,7 @@ func _update_orders(dt: float) -> void:
 
 	_order_spawn_timer -= dt
 	if _order_spawn_timer <= 0.0:
-		var speed_factor := clampf(1.0 - elapsed_time * 0.0022, 0.58, 1.0)
-		_order_spawn_timer = maxf(0.8, spawn_interval * speed_factor)
+		_order_spawn_timer = maxf(0.75, spawn_interval)
 		if orders.size() < max_active:
 			_spawn_order()
 
@@ -2672,6 +2792,15 @@ func _pick_order_type() -> String:
 				w *= float(current_event_cfg.get("express_weight_mult", 1.0))
 			elif tid == "fragile":
 				w *= float(current_event_cfg.get("fragile_weight_mult", 1.0))
+		# M3-3: later days skew demand toward complex order types
+		var day_extra := get_complexity_mult() - 1.0
+		match tid:
+			"express":
+				w *= 1.0 + day_extra * 0.90
+			"fragile":
+				w *= 1.0 + day_extra * 0.70
+			"bulk":
+				w *= 1.0 + day_extra * 0.45
 		weights.append(w)
 		total_w += w
 	if total_w <= 0.0:
@@ -2697,6 +2826,7 @@ func _spawn_order(forced_type: String = "") -> Dictionary:
 	var reward_var := int(orders_cfg.get("reward_variance", 18))
 	var raw_reward := base_reward + _rng.randi_range(0, reward_var)
 	var reward := maxi(10, int(round(float(raw_reward) * float(tcfg.get("reward_mult", 1.0)))))
+	reward = maxi(10, int(round(float(reward) * float(get_current_mode_cfg().get("reward_mult", 1.0)))))
 
 	var base_dl := float(orders_cfg.get("base_deadline", 36.0))
 	var dl_var := float(orders_cfg.get("deadline_variance", 8.0))
@@ -4313,15 +4443,24 @@ func _repath_affected_agvs() -> void:
 			agv["reserved_cell"] = Vector2i(-1, -1)
 
 
+func _finish_timed_mode() -> void:
+	game_over = true
+	game_over_kind = "complete"
+	game_over_reason = "限时冲榜结束：第 %d 天，总营收 %dG，完成 %d 单。" % [get_day_index(), total_earned, completed_orders]
+	events.append("event_reward")
+
+
 func _check_fail_conditions() -> void:
 	if game_over:
 		return
 	if timeouts >= max_timeouts:
 		game_over = true
+		game_over_kind = "fail"
 		game_over_reason = "订单超时达到上限（%d/%d），仓库信誉归零。" % [timeouts, max_timeouts]
 		events.append("gameover")
 	elif gold < get_bankruptcy_line():
 		game_over = true
+		game_over_kind = "fail"
 		game_over_reason = "流动资金跌破破产线（%dG < %dG），仓库资金链断裂破产。" % [gold, get_bankruptcy_line()]
 		events.append("gameover")
 
