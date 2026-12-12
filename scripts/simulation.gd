@@ -2997,7 +2997,8 @@ func _compute_order_urgency(order: Dictionary, sched_cfg: Dictionary) -> Diction
 	var urgent_bonus := float(sched_cfg.get("urgent_bonus", 16.0))
 	var is_urgent := t_left <= urgent_th or ratio >= 0.70 or str(order.get("order_type", "normal")) == "express"
 	var type_prio := float(order.get("priority_bonus", 0.0))
-	var score := ratio * urgency_w + (urgent_bonus if (t_left <= urgent_th or ratio >= 0.70) else 0.0) + type_prio
+	var pin_prio := 10.0 if bool(order.get("pinned", false)) else 0.0
+	var score := ratio * urgency_w + (urgent_bonus if (t_left <= urgent_th or ratio >= 0.70) else 0.0) + type_prio + pin_prio
 	return {"score": score, "ratio": ratio, "urgent": is_urgent}
 
 

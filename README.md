@@ -37,6 +37,18 @@
 | `M` | 静音 / 取消静音音效 |
 | `R`（失败后）或点击按钮 | 重开本局 |
 
+## 新手引导与提示
+
+- 首次进入（且没有旧存档）自动开启 5 步交互引导：建货架 → 买机器人 → 关注订单 → 首单送达 → 查看统计；可随时跳过，暂停菜单可重看，完成/跳过状态持久化到 `user://tutorial.json`（Web 为 IndexedDB），旧存档不会重复弹出。
+- 底部建筑按钮、6 种 AGV 购买按钮、升级/科技/统计等按钮均带悬停属性提示（名称、价格、速度/载重、作用）；检视模式悬停地块可查看建筑库存、码头进度、在途货物与机器人电量/任务。
+- 点击右侧订单卡片可标记「★优先」，调度器会为该单增加 10 点优先级（同时只保留一张优先单）。
+
+## 压测与平衡回归
+
+- 压测场景：Web 构建打开 `?stress=1&stress_agvs=500&stress_cargo=1500`，生成 2000 个 AGV + 传送带在途货物实体；`?stress_offscreen=1` 用于隔离填充率测试。
+- `tools/perf_check.py`：Playwright 采样 fps/P95/最低 fps/draw calls/JS heap；`--gpu` 启用硬件 WebGL2。
+- `scripts/balance_regression.gd`：4 套自动运营策略各跑 600 模拟秒，输出早/中/后期出单与破产/超时检查。
+
 ## 数据驱动配置（`data/`）
 
 - `data/config.json`：主入口与经济参数，指向各外部配置表
@@ -65,7 +77,16 @@
 # 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Web"
 
-# 5. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/成就/模式/事件 + 0 报错校验）
+# 5. 新手引导 5 步 Playwright 走查（0 报错 + 完成状态）
+python "E:\Dev\Games\shelf-era\tools\tutorial_check.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-guide.png"
+
+# 6. 2000 实体压测（60 秒采样，硬件 WebGL2）
+python "E:\Dev\Games\shelf-era\tools\perf_check.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-perf.png" --out "E:\Dev\Games\ops\evidence\shelf-era-perf.txt" --duration 60 --gpu
+
+# 7. 数值平衡自动回归（4 策略 × 600 模拟秒）
+& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/balance_regression.gd -- "E:\Dev\Games\ops\evidence\shelf-era-balance.json"
+
+# 8. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/成就/模式/事件 + 0 报错校验）
 python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png" --ach-screenshot "E:\Dev\Games\ops\evidence\shelf-era-ach.png" --mode-screenshot "E:\Dev\Games\ops\evidence\shelf-era-mode.png"
 ```
 

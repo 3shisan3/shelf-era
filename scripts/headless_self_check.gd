@@ -1034,6 +1034,84 @@ func _initialize() -> void:
 	if FileAccess.file_exists(audio_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_path))
 
+	# 22. M4-2: 5-step tutorial state machine, persistence, skip/replay, legacy guard
+	var tut_path := "user://selfcheck_tutorial.json"
+	var tut := TutorialManager.new()
+	tut.save_path = tut_path
+	tut.reset_all()
+	_assert(tut.step_count() == 5, "M4-2: tutorial defines exactly 5 guided steps")
+	var tut_ids: Dictionary = {}
+	var step_texts_ok := true
+	for tst in TutorialManager.STEPS:
+		tut_ids[str(tst.get("id", ""))] = true
+		if str(tst.get("title", "")) == "" or str(tst.get("body", "")) == "" or str(tst.get("target", "")) == "":
+			step_texts_ok = false
+	_assert(tut_ids.size() == 5 and step_texts_ok, "M4-2: all tutorial steps have title/body/target and unique ids")
+	_assert(str(TutorialManager.STEPS[0].get("id", "")) == "build_shelf" and str(TutorialManager.STEPS[4].get("id", "")) == "open_stats", "M4-2: tutorial covers build -> buy -> order -> deliver -> stats")
+
+	tut.begin_fresh()
+	_assert(tut.active and tut.step_index == 0, "M4-2: fresh tutorial starts at step 1")
+	for i in range(4):
+		var done_mid := tut.advance()
+		_assert(not done_mid and tut.step_index == i + 1, "M4-2: tutorial advances to step %d" % (i + 2))
+	var tut_done := tut.advance()
+	_assert(tut_done and tut.completed and not tut.active, "M4-2: completing step 5 marks tutorial completed")
+	var tut2 := TutorialManager.new()
+	tut2.save_path = tut_path
+	tut2.load_from_disk()
+	_assert(tut2.completed and not tut2.active, "M4-2: completed tutorial stays hidden after reload (persisted)")
+	tut2.begin_replay()
+	_assert(tut2.active and tut2.step_index == 0, "M4-2: replay restarts tutorial at step 1")
+	tut2.skip()
+	_assert(tut2.skipped and not tut2.active, "M4-2: skip stores skipped flag and closes tutorial")
+	var tut3 := TutorialManager.new()
+	tut3.save_path = tut_path
+	tut3.load_from_disk()
+	_assert(tut3.skipped and not tut3.active, "M4-2: skipped tutorial does not pop again after reload")
+	var tut4 := TutorialManager.new()
+	tut4.save_path = "user://selfcheck_tutorial_legacy.json"
+	tut4.reset_all()
+	tut4.skip_legacy()
+	_assert(tut4.skipped and not tut4.active and tut4.has_state, "M4-2: legacy save suppresses tutorial without showing it")
+	for p in [tut_path, "user://selfcheck_tutorial_legacy.json"]:
+		if FileAccess.file_exists(str(p)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(p)))
+
+	# 23. M4-2: every building/AGV exposes name/price/capacity attributes for hover tooltips
+	var building_attrs_ok := true
+	for bkey in ["shelf", "pick_station", "charger", "conveyor", "sorter"]:
+		var bcfg := sim.get_building_cfg(bkey)
+		if str(bcfg.get("name", "")) == "" or int(bcfg.get("cost", -1)) < 0 or int(bcfg.get("capacity", 0)) < 1:
+			building_attrs_ok = false
+	_assert(building_attrs_ok, "M4-2: all 5 buildable buildings expose name/cost/capacity for tooltips")
+	var agv_attrs_ok := true
+	for tid in sim.get_agv_type_order():
+		var acfg := sim.get_agv_type_cfg(tid)
+		if str(acfg.get("name", "")) == "" or int(acfg.get("cost", -1)) < 0 or float(acfg.get("speed_cells_per_sec", 0.0)) <= 0.0 or int(acfg.get("carry_capacity", 0)) < 1:
+			agv_attrs_ok = false
+	_assert(agv_attrs_ok, "M4-2: all %d AGV types expose name/cost/speed/carry for tooltips" % sim.get_agv_type_order().size())
+	var pinned_order := sim.orders[0] if not sim.orders.is_empty() else {}
+	if not pinned_order.is_empty():
+		pinned_order["pinned"] = true
+		var urg := sim._compute_order_urgency(pinned_order, sim.get_scheduler_cfg())
+		_assert(float(urg["score"]) >= 10.0, "M4-2: pinned order receives scheduler priority bonus (score %.1f)" % float(urg["score"]))
+		pinned_order["pinned"] = false
+
+	# 24. M4-3: stress scenario generates 2000 AGV + cargo entities and animates them
+	var stress := StressScenario.new()
+	stress.spawn(500, 1500, Rect2(Vector2.ZERO, Vector2(1800.0, 1100.0)))
+	_assert(stress.total_entities() == 2000 and stress.agv_positions.size() == 500 and stress.cargo_positions.size() == 1500, "M4-3: stress scenario spawns 2000 entities (500 AGV + 1500 cargo)")
+	var p0: Vector2 = stress.agv_positions[0]
+	var c0: Vector2 = stress.cargo_positions[0]
+	stress.step(0.05)
+	_assert(stress.agv_positions[0] != p0 and stress.cargo_positions[0] != c0, "M4-3: stress entities update positions each frame")
+	var in_bounds := true
+	for i in range(0, stress.agv_positions.size(), 37):
+		var p: Vector2 = stress.agv_positions[i]
+		if p.x < -1.0 or p.y < -1.0 or p.x > 1801.0 or p.y > 1101.0:
+			in_bounds = false
+	_assert(in_bounds, "M4-3: stress AGVs stay inside configured world bounds")
+
 	if _failures.is_empty():
 		print("=== ALL HEADLESS SELF-CHECKS PASSED ===")
 		quit(0)

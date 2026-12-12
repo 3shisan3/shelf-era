@@ -1,6 +1,6 @@
 extends Node2D
 
-const MAX_AGV_INSTANCES_PER_TYPE := 128
+const MAX_AGV_INSTANCES_PER_TYPE := 512
 const MAX_CARGO_INSTANCES := 4096
 
 var sim: WarehouseSimulation
@@ -9,6 +9,7 @@ var selected_tool: String = "shelf" # "", "shelf", "pick_station", "charger", "c
 var build_dir: int = 0 # 0=E, 1=S, 2=W, 3=N
 var show_heatmap: bool = false
 var ui_font: Font = null
+var stress: StressScenario = null
 
 var _agv_mm_nodes: Dictionary = {} # sprite_key -> MultiMeshInstance2D
 var _agv_mms: Dictionary = {}      # sprite_key -> MultiMesh
@@ -47,6 +48,14 @@ var _tex_floor_locked: Texture2D
 var _tex_hazard_block: Texture2D
 var _tex_ico_locked: Texture2D
 var _tex_ico_wrench: Texture2D
+
+# M4-3: cached static layer (floor/walls/building bases) rendered once per layout change
+const STATIC_LAYER_SCRIPT := preload("res://scripts/warehouse_static_layer.gd")
+var _static_viewport: SubViewport = null
+var _static_layer: Node2D = null
+var _static_sig: int = 0
+var _static_ready: bool = false
+var _stress_colors_ready: bool = false
 
 
 func _ready() -> void:
@@ -165,8 +174,47 @@ func _setup_multimeshes() -> void:
 func sync_visuals() -> void:
 	if sim == null:
 		return
+	if _static_viewport == null:
+		_setup_static_cache()
+	_update_static_cache()
 	_update_multimeshes()
 	queue_redraw()
+
+
+func _setup_static_cache() -> void:
+	var ws := sim.grid.get_world_size()
+	_static_viewport = SubViewport.new()
+	_static_viewport.name = "StaticCache"
+	_static_viewport.size = Vector2i(maxi(1, int(ceil(ws.x))), maxi(1, int(ceil(ws.y))))
+	_static_viewport.transparent_bg = true
+	_static_viewport.disable_3d = true
+	_static_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_static_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+	add_child(_static_viewport)
+	_static_layer = Node2D.new()
+	_static_layer.name = "StaticLayer"
+	_static_layer.set_script(STATIC_LAYER_SCRIPT)
+	_static_layer.set("view", self)
+	_static_viewport.add_child(_static_layer)
+	_static_sig = 0
+	_static_ready = true
+
+
+func _update_static_cache() -> void:
+	if _static_viewport == null:
+		return
+	var ws := sim.grid.get_world_size()
+	var want := Vector2i(maxi(1, int(ceil(ws.x))), maxi(1, int(ceil(ws.y))))
+	if _static_viewport.size != want:
+		_static_viewport.size = want
+		_static_sig = 0
+	var sig := hash(sim.grid.tiles)
+	sig = sig * 31 + hash(sim.grid.tile_dirs)
+	sig = sig * 31 + hash(sim.get_current_map_id())
+	sig = sig * 31 + sim.static_obstacle_set.size()
+	if sig != _static_sig:
+		_static_sig = sig
+		_static_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _update_multimeshes() -> void:
@@ -235,9 +283,36 @@ func _update_multimeshes() -> void:
 			_cargo_mm.set_instance_color(cargo_idx, col)
 			cargo_idx += 1
 
+	# M4-3: stress-scenario AGV swarm rendered through the same per-type MultiMesh path
+	if stress != null and stress.active:
+		var sz_s := cs * 0.86
+		var agv_col_s := Color(0.92, 0.96, 1.0)
+		for i in range(stress.agv_positions.size()):
+			var skey_s := StressScenario.AGV_SPRITE_KEYS[stress.agv_kinds[i]]
+			var mm_s: MultiMesh = _agv_mms[skey_s]
+			var idx_s := int(agv_counts.get(skey_s, 0))
+			if idx_s >= mm_s.instance_count:
+				continue
+			mm_s.set_instance_transform_2d(idx_s, Transform2D(Vector2(sz_s, 0.0), Vector2(0.0, sz_s), stress.agv_positions[i]))
+			if not _stress_colors_ready:
+				mm_s.set_instance_color(idx_s, agv_col_s)
+			agv_counts[skey_s] = idx_s + 1
+
 	for skey in _agv_mms.keys():
 		var mm: MultiMesh = _agv_mms[skey]
 		mm.visible_instance_count = int(agv_counts.get(skey, 0))
+
+	# M4-3: stress-scenario conveyor in-transit cargo swarm (indexed first for stable colors)
+	if stress != null and stress.active:
+		var cargo_size_s := Vector2(cs * 0.30, cs * 0.30)
+		for i in range(stress.cargo_positions.size()):
+			if cargo_idx >= _cargo_mm.instance_count:
+				break
+			var col_s := sim.get_sku_color(StressScenario.CARGO_SKU_KEYS[stress.cargo_kinds[i]]).lightened(0.24)
+			_cargo_mm.set_instance_transform_2d(cargo_idx, Transform2D(Vector2(cargo_size_s.x, 0.0), Vector2(0.0, cargo_size_s.y), stress.cargo_positions[i]))
+			if not _stress_colors_ready:
+				_cargo_mm.set_instance_color(cargo_idx, col_s)
+			cargo_idx += 1
 
 	# 2. M2-1: In-transit Conveyor & Auto-Sorter cargo items (batched in CargoMultiMesh)
 	for item in sim.conveyor_items:
@@ -332,6 +407,8 @@ func _update_multimeshes() -> void:
 			cargo_idx += 1
 
 	_cargo_mm.visible_instance_count = cargo_idx
+	if stress != null and stress.active:
+		_stress_colors_ready = true
 
 
 func _draw_rotated_texture(tex: Texture2D, center: Vector2, size: Vector2, angle: float, tint: Color = Color.WHITE) -> void:
@@ -350,130 +427,38 @@ func _draw() -> void:
 	var world_size := g.get_world_size()
 	var font: Font = ui_font if ui_font != null else ThemeDB.fallback_font
 
-	# Outer concrete warehouse wall ring (1-tile perimeter using real wall texture)
-	if _tex_wall != null:
-		var wall_tint := Color(0.50, 0.56, 0.64, 1.0)
-		for x in range(-1, g.width + 1):
-			draw_texture_rect(_tex_wall, Rect2(Vector2(float(x) * cs, -cs), Vector2(cs, cs)), false, wall_tint)
-			draw_texture_rect(_tex_wall, Rect2(Vector2(float(x) * cs, float(g.height) * cs), Vector2(cs, cs)), false, wall_tint)
-		for y in range(0, g.height):
-			draw_texture_rect(_tex_wall, Rect2(Vector2(-cs, float(y) * cs), Vector2(cs, cs)), false, wall_tint)
-			draw_texture_rect(_tex_wall, Rect2(Vector2(float(g.width) * cs, float(y) * cs), Vector2(cs, cs)), false, wall_tint)
+	# M4-3: 静态层（地板/外墙/建筑底座/网格线）缓存为单张纹理 → 每帧 1 次绘制
+	if _static_ready and _static_viewport != null:
+		draw_texture_rect(_static_viewport.get_texture(), Rect2(Vector2.ZERO, world_size), false, Color.WHITE)
 	else:
 		draw_rect(Rect2(Vector2(-10.0, -10.0), world_size + Vector2(20.0, 20.0)), Color(0.11, 0.14, 0.18), true)
 
-	# Draw tiled warehouse floor + buildings from flat grid array (zero per-cell nodes)
-	var floor_tint := Color(0.44, 0.49, 0.56, 1.0)
-	var floor_alt := Color(0.40, 0.45, 0.52, 1.0)
-	var in_lane_tint := Color(0.42, 0.66, 0.84, 1.0)
-	var out_lane_tint := Color(0.82, 0.62, 0.38, 1.0)
 	var shelf_cap := sim.get_building_capacity("shelf")
 	var pick_cap := sim.get_building_capacity("pick_station")
-
+	# 动态建筑叠加层：库存条 / 码头进度 / 传送带箭头 / 分拣徽标
 	for y in range(g.height):
 		for x in range(g.width):
 			var cell := Vector2i(x, y)
+			var tile := g.get_tile(cell)
+			if tile == WarehouseGrid.TileType.LOCKED:
+				continue
 			var rect := Rect2(Vector2(float(x) * cs, float(y) * cs), Vector2(cs, cs))
 			var center := rect.get_center()
-			var tile := g.get_tile(cell)
-
-			# Base floor texture
-			if tile == WarehouseGrid.TileType.LOCKED:
-				if sim != null and sim.static_obstacle_set.has(cell):
-					if _tex_wall != null:
-						draw_texture_rect(_tex_wall, rect, false, Color(0.62, 0.66, 0.72, 1.0))
-						draw_rect(rect.grow(-cs * 0.16), Color(0.18, 0.22, 0.28, 0.42), true)
-					else:
-						draw_rect(rect, Color(0.30, 0.34, 0.40), true)
-					continue
-				if _tex_floor_locked != null:
-					draw_texture_rect(_tex_floor_locked, rect, false, Color(0.26, 0.31, 0.38, 1.0))
-				else:
-					draw_rect(rect, Color(0.10, 0.13, 0.18), true)
-				draw_rect(rect, Color(0.05, 0.07, 0.11, 0.45), true)
-				continue
-			elif x < 2 and _tex_aisle != null:
-				draw_texture_rect(_tex_aisle, rect, false, in_lane_tint)
-			elif x >= g.width - 2 and _tex_aisle != null:
-				draw_texture_rect(_tex_aisle, rect, false, out_lane_tint)
-			elif _tex_floor != null:
-				var ftint := floor_tint if ((x + y) % 2 == 0) else floor_alt
-				draw_texture_rect(_tex_floor, rect, false, ftint)
-			else:
-				draw_rect(rect, Color(0.15, 0.19, 0.24), true)
-
-			var inner := rect.grow(-2.0)
-			var building_rect := rect.grow(-4.0)
-
 			match tile:
 				WarehouseGrid.TileType.SHELF:
-					if _tex_shelf_base != null:
-						draw_texture_rect(_tex_shelf_base, inner, false, Color(0.84, 0.90, 0.96, 1.0))
-					if _tex_shelf_brackets != null:
-						draw_texture_rect(_tex_shelf_brackets, inner, false, Color(0.75, 0.88, 1.0, 0.78))
 					_draw_shelf_overlay(rect, cell, shelf_cap)
 				WarehouseGrid.TileType.PICK_STATION:
-					if _tex_pad_pick != null:
-						draw_texture_rect(_tex_pad_pick, inner, false, Color.WHITE)
-					if _tex_pick_station != null:
-						draw_texture_rect(_tex_pick_station, building_rect, false, Color(0.92, 0.95, 1.0, 1.0))
 					_draw_pick_station_overlay(rect, cell, pick_cap)
 				WarehouseGrid.TileType.CHARGER:
-					if _tex_pad_charger != null:
-						draw_texture_rect(_tex_pad_charger, inner, false, Color.WHITE)
-					if _tex_charger_coil != null:
-						draw_texture_rect(_tex_charger_coil, building_rect, false, Color(0.88, 1.0, 0.92, 1.0))
 					_draw_charger_overlay(rect, cell, font)
 				WarehouseGrid.TileType.INBOUND:
-					if _tex_pad_inbound != null:
-						draw_texture_rect(_tex_pad_inbound, inner, false, Color.WHITE)
-					if _tex_dock_inbound != null:
-						draw_texture_rect(_tex_dock_inbound, building_rect, false, Color(0.84, 0.96, 1.0, 1.0))
-					if _tex_arrow_in != null:
-						var ar := Rect2(rect.position + Vector2(cs * 0.66, cs * 0.34), Vector2(cs * 0.28, cs * 0.32))
-						draw_texture_rect(_tex_arrow_in, ar, false, Color.WHITE)
 					_draw_inbound_overlay(rect, cell, font)
 				WarehouseGrid.TileType.OUTBOUND:
-					if _tex_pad_outbound != null:
-						draw_texture_rect(_tex_pad_outbound, inner, false, Color.WHITE)
-					if _tex_dock_outbound != null:
-						draw_texture_rect(_tex_dock_outbound, building_rect, false, Color(1.0, 0.94, 0.84, 1.0))
-					if _tex_arrow_out != null:
-						var ar := Rect2(rect.position + Vector2(cs * 0.66, cs * 0.34), Vector2(cs * 0.28, cs * 0.32))
-						draw_texture_rect(_tex_arrow_out, ar, false, Color.WHITE)
 					_draw_outbound_overlay(rect, cell, font)
 				WarehouseGrid.TileType.CONVEYOR:
-					_draw_conveyor_tile(rect, center, cell)
+					_draw_conveyor_arrows(rect, center, cell)
 				WarehouseGrid.TileType.SORTER:
-					_draw_sorter_tile(rect, center, cell, font)
-
-	# Subtle technical grid overlay (debug/navigation aid)
-	var grid_col := Color(0.16, 0.22, 0.28, 0.32)
-	for x in range(g.width + 1):
-		var px := float(x) * cs
-		draw_line(Vector2(px, 0.0), Vector2(px, world_size.y), grid_col, 1.0)
-	for y in range(g.height + 1):
-		var py := float(y) * cs
-		draw_line(Vector2(0.0, py), Vector2(world_size.x, py), grid_col, 1.0)
-
-	# M2-4: Locked Warehouse Expansion Zone banners & frames
-	for z in sim.expansion_zones:
-		if bool(z.get("unlocked", false)):
-			continue
-		var zr: Rect2i = z["rect"]
-		var zrect := Rect2(Vector2(float(zr.position.x) * cs, float(zr.position.y) * cs), Vector2(float(zr.size.x) * cs, float(zr.size.y) * cs))
-		var can_buy_z := sim.gold >= int(z.get("cost", 180))
-		var zborder := Color(0.98, 0.80, 0.26, 0.92) if can_buy_z else Color(0.42, 0.52, 0.64, 0.78)
-		draw_rect(zrect.grow(-2.0), zborder, false, 2.5)
-		var pill_w := minf(zrect.size.x - 24.0, 260.0)
-		var pill_h := 34.0
-		var pill_rect := Rect2(zrect.get_center() - Vector2(pill_w * 0.5, pill_h * 0.5), Vector2(pill_w, pill_h))
-		draw_rect(pill_rect, Color(0.07, 0.10, 0.16, 0.90), true)
-		draw_rect(pill_rect, zborder, false, 1.5)
-		if _tex_ico_locked != null:
-			draw_texture_rect(_tex_ico_locked, Rect2(pill_rect.position + Vector2(8.0, 7.0), Vector2(20.0, 20.0)), false, zborder)
-		var zlbl := "%s · %dG" % [str(z.get("name", "扩建区")), int(z.get("cost", 180))]
-		draw_string(font, pill_rect.position + Vector2(34.0, 22.0), zlbl, HORIZONTAL_ALIGNMENT_LEFT, pill_w - 40.0, 13, Color(0.96, 0.94, 0.82) if can_buy_z else Color(0.76, 0.84, 0.92))
+					_draw_sorter_dynamic(rect, center, cell, font)
 
 	# M2-6: Active Temporary Maintenance No-Go Zone overlay
 	if sim.maintenance_cells.size() > 0:
@@ -615,18 +600,12 @@ func _draw() -> void:
 		draw_string(font, p, str(ft["text"]), HORIZONTAL_ALIGNMENT_CENTER, -1, 14, col)
 
 
-func _draw_conveyor_tile(rect: Rect2, center: Vector2, cell: Vector2i) -> void:
+func _draw_conveyor_arrows(rect: Rect2, center: Vector2, cell: Vector2i) -> void:
 	var cs := sim.grid.cell_size
 	var d := sim.grid.get_tile_dir(cell)
 	var dir_vec := Vector2(WarehouseGrid.dir_to_vec(d))
 	var ang := WarehouseGrid.dir_to_angle(d)
-	if _tex_pad_conveyor != null:
-		draw_texture_rect(_tex_pad_conveyor, rect.grow(-2.0), false, Color(0.76, 0.88, 0.98, 0.95))
-	if _tex_conveyor_track != null:
-		# scifiStructure_07 rails run vertically (N-S), so add PI/2 to align with East=0
-		_draw_rotated_texture(_tex_conveyor_track, center, Vector2(cs - 6.0, cs - 6.0), ang + PI * 0.5, Color(0.78, 0.92, 1.0, 0.96))
-
-	# Animated directional chevron arrows gliding along the belt
+	# 动画方向箭头（底座与轨道已在静态缓存层）
 	if _tex_arrow_in != null:
 		var phase := sim.conveyor_phase
 		for k in range(2):
@@ -636,24 +615,19 @@ func _draw_conveyor_tile(rect: Rect2, center: Vector2, cell: Vector2i) -> void:
 			_draw_rotated_texture(_tex_arrow_in, center + offset, Vector2(cs * 0.24, cs * 0.24), ang, Color(0.70, 0.95, 1.0, alpha))
 
 
-func _draw_sorter_tile(rect: Rect2, center: Vector2, cell: Vector2i, font: Font) -> void:
+func _draw_sorter_dynamic(rect: Rect2, center: Vector2, cell: Vector2i, font: Font) -> void:
 	var cs := sim.grid.cell_size
 	var d := sim.grid.get_tile_dir(cell)
 	var ang := WarehouseGrid.dir_to_angle(d)
 	var sdata: Dictionary = sim.sorters.get(cell, {})
 	var mode := str(sdata.get("mode", "auto"))
 
-	if _tex_pad_sorter != null:
-		draw_texture_rect(_tex_pad_sorter, rect.grow(-2.0), false, Color(0.88, 0.76, 1.0, 0.96))
-	if _tex_sorter_hub != null:
-		draw_texture_rect(_tex_sorter_hub, rect.grow(-5.0), false, Color(0.84, 0.78, 1.0, 1.0))
-
-	# Primary forward direction arrow
+	# 主方向箭头
 	if _tex_arrow_out != null:
 		var fwd_off := Vector2(WarehouseGrid.dir_to_vec(d)) * (cs * 0.22)
 		_draw_rotated_texture(_tex_arrow_out, center + fwd_off, Vector2(cs * 0.26, cs * 0.26), ang, Color.WHITE)
 
-	# Connected side branch arrows (visualizes multi-way sorting outputs!)
+	# 侧向分流箭头
 	if _tex_arrow_green != null:
 		for sd in [(d + 3) & 3, (d + 1) & 3]:
 			var nxt := cell + WarehouseGrid.dir_to_vec(sd)
@@ -665,7 +639,7 @@ func _draw_sorter_tile(rect: Rect2, center: Vector2, cell: Vector2i, font: Font)
 				var s_ang := WarehouseGrid.dir_to_angle(sd)
 				_draw_rotated_texture(_tex_arrow_green, center + s_off, Vector2(cs * 0.22, cs * 0.22), s_ang, Color.WHITE)
 
-	# Top mode indicator badge ("智" for auto routing, or SKU color + initial)
+	# 顶部模式徽标
 	var badge_rect := Rect2(rect.position + Vector2(3.0, 3.0), Vector2(18.0, 14.0))
 	var bcol := Color(0.68, 0.42, 0.98) if mode == "auto" else sim.get_sku_color(mode)
 	draw_rect(badge_rect, Color(0.10, 0.08, 0.18, 0.92), true)

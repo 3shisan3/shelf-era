@@ -21,6 +21,21 @@ var _last_auto_day: int = 1
 var _saves_written: int = 0
 var _loaded_from_save: bool = false
 var _probe_timer: float = 1.0
+var tutorial: TutorialManager
+var _tut_banner: PanelContainer
+var _tut_progress_lbl: Label
+var _tut_title_lbl: Label
+var _tut_body_lbl: Label
+var _tut_skip_btn: Button
+var _tut_highlight: Control
+var _tut_target_ctrl: Control
+var _tut_base_shelves: int = 0
+var _tut_base_agvs: int = 0
+var _tut_base_completed: int = 0
+var _tut_pulse: float = 0.0
+var stress: StressScenario = null
+var _stress_label: Label = null
+var _stress_refresh: float = 0.0
 var _is_panning: bool = false
 var _selected_tool: String = "shelf"
 var _build_dir: int = 0
@@ -161,6 +176,16 @@ func _ready() -> void:
 	if _loaded_from_save:
 		_last_day_seen = sim.get_day_index()
 
+	tutorial = TutorialManager.new()
+	tutorial.load_from_disk()
+	if _query_param("fresh") == "1":
+		tutorial.reset_all()
+	if _loaded_from_save and not tutorial.has_state:
+		# 旧存档玩家已经会玩，不重复弹新手引导（可随时在暂停菜单重看）
+		tutorial.skip_legacy()
+	elif not _loaded_from_save and not tutorial.has_state:
+		tutorial.begin_fresh()
+
 	warehouse_view.sim = sim
 	warehouse_view.selected_tool = _selected_tool
 	warehouse_view.build_dir = _build_dir
@@ -170,11 +195,16 @@ func _ready() -> void:
 		warehouse_view.ui_font = _ui_font
 	_center_camera()
 	_build_hud()
+	_setup_tutorial_ui()
 	_refresh_tool_buttons()
 	_refresh_rotate_button()
 	_refresh_speed_buttons()
 	warehouse_view.sync_visuals()
 	_refresh_hud(true)
+	if tutorial.active:
+		_enter_tutorial_step()
+	if _query_param("stress") == "1":
+		_start_stress_scenario()
 
 	if _loaded_from_save:
 		_show_toast("已恢复上次自动存档 · %s" % save_mgr.last_saved_at)
@@ -390,6 +420,19 @@ func _center_camera() -> void:
 func _process(delta: float) -> void:
 	_handle_camera_pan(delta)
 	sim.step(delta)
+	if stress != null and stress.active:
+		stress.step(delta)
+		_stress_refresh -= delta
+		if _stress_refresh <= 0.0 and _stress_label != null:
+			_stress_refresh = 0.5
+			_stress_label.text = "压测模式：%d 实体（AGV %d + 在途货物 %d） | FPS %d | 绘制 %d | 内存 %.1fMB" % [
+				stress.total_entities(),
+				stress.agv_positions.size(),
+				stress.cargo_positions.size(),
+				Engine.get_frames_per_second(),
+				int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+				Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+			]
 
 	for ev in sim.drain_events():
 		sfx.play(ev)
@@ -403,6 +446,7 @@ func _process(delta: float) -> void:
 		_hud_order_timer = 0.25
 	_refresh_hud(rebuild_orders)
 	_refresh_hover_tooltip()
+	_tick_tutorial(delta)
 	_tick_achievements(delta)
 	_tick_autosave(delta)
 
@@ -457,6 +501,8 @@ func _show_next_achievement_popup() -> void:
 
 func _tick_autosave(delta: float) -> void:
 	if save_mgr == null or not save_mgr.auto_enabled or sim.game_over:
+		return
+	if stress != null and stress.active:
 		return
 	_auto_save_timer -= delta
 	var day_now := sim.get_day_index()
@@ -577,8 +623,272 @@ func _publish_probe() -> void:
 		"tech": sim.tech_unlocked.size(),
 		"volume": sfx.volume_pct(),
 		"muted": sfx.muted,
+		"tutorial_active": tutorial != null and tutorial.active,
+		"tutorial_step": -1 if tutorial == null else tutorial.step_index,
+		"tutorial_completed": tutorial != null and tutorial.completed,
+		"tutorial_skipped": tutorial != null and tutorial.skipped,
+		"tutorial_title": "" if tutorial == null else str(tutorial.current_step().get("title", "")),
+		"stress_entities": 0 if stress == null else stress.total_entities(),
+		"stress_active": stress != null and stress.active,
+		"fps": Engine.get_frames_per_second(),
+		"mem_mb": snappedf(Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, 0.01),
+		"draw_calls": int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+		"render_objects": int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
+		"ui_rects": {
+			"shelf_tool": _control_rect(_tool_buttons.get("shelf", null)),
+			"buy_standard": _control_rect(_agv_buy_buttons.get("standard", null)),
+			"speed2x": _control_rect(_btn_speed_2x),
+			"stats": _control_rect(_btn_stats),
+			"orders": _control_rect(_order_panel),
+		},
 	}
 	JavaScriptBridge.eval("window.__shelfProbe = %s;" % JSON.stringify(payload), true)
+
+
+func _control_rect(ctrl: Control) -> Dictionary:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return {}
+	var r := ctrl.get_global_rect()
+	return {"x": r.position.x, "y": r.position.y, "w": r.size.x, "h": r.size.y}
+
+
+func _start_stress_scenario() -> void:
+	var n_agv := 500
+	var n_cargo := 1500
+	var qa := _query_param("stress_agvs")
+	if qa != "":
+		n_agv = clampi(int(qa), 0, 2000)
+	var qc := _query_param("stress_cargo")
+	if qc != "":
+		n_cargo = clampi(int(qc), 0, 4000)
+	stress = StressScenario.new()
+	var wr := Rect2(Vector2(6.0, 6.0), sim.grid.get_world_size() - Vector2(12.0, 12.0))
+	if _query_param("stress_offscreen") == "1":
+		wr.position += Vector2(6000.0, 6000.0)
+	stress.spawn(n_agv, n_cargo, wr)
+	warehouse_view.stress = stress
+	if tutorial != null:
+		tutorial.active = false
+	if _tut_banner != null:
+		_tut_banner.visible = false
+	if _tut_highlight != null:
+		_tut_highlight.visible = false
+	_stress_label = Label.new()
+	_stress_label.name = "StressHud"
+	_stress_label.position = Vector2(12.0, TOP_BAR_H + 10.0)
+	_stress_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stress_label.add_theme_font_size_override("font_size", 13)
+	_stress_label.add_theme_color_override("font_color", Color(0.68, 0.98, 0.80))
+	_stress_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.05, 0.08, 0.95))
+	_stress_label.add_theme_constant_override("shadow_offset_x", 1)
+	_stress_label.add_theme_constant_override("shadow_offset_y", 1)
+	_hud_root.add_child(_stress_label)
+	_stress_refresh = 0.0
+	_show_toast("性能压测模式：%d 个实体" % stress.total_entities())
+
+
+func _setup_tutorial_ui() -> void:
+	_tut_highlight = Panel.new()
+	_tut_highlight.name = "TutorialHighlight"
+	_tut_highlight.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_tut_highlight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tut_highlight.visible = false
+	var hl_style := StyleBoxFlat.new()
+	hl_style.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	hl_style.border_color = Color(1.0, 0.84, 0.30, 0.98)
+	hl_style.set_border_width_all(3)
+	hl_style.set_corner_radius_all(9)
+	_tut_highlight.add_theme_stylebox_override("panel", hl_style)
+	_hud_root.add_child(_tut_highlight)
+
+	_tut_banner = PanelContainer.new()
+	_tut_banner.name = "TutorialBanner"
+	_tut_banner.anchor_left = 0.5
+	_tut_banner.anchor_right = 0.5
+	_tut_banner.offset_left = -340
+	_tut_banner.offset_right = 340
+	_tut_banner.offset_top = TOP_BAR_H + 10
+	_tut_banner.offset_bottom = TOP_BAR_H + 130
+	_tut_banner.mouse_filter = Control.MOUSE_FILTER_STOP
+	var b_style := _make_flat_style(Color(0.07, 0.11, 0.17, 0.97), Color(0.98, 0.76, 0.24, 0.92), 10, 12, 9)
+	b_style.set_border_width_all(2)
+	_tut_banner.add_theme_stylebox_override("panel", b_style)
+	_tut_banner.visible = false
+	_hud_root.add_child(_tut_banner)
+
+	var b_box := VBoxContainer.new()
+	b_box.add_theme_constant_override("separation", 5)
+	_tut_banner.add_child(b_box)
+
+	var b_hdr := HBoxContainer.new()
+	b_hdr.add_theme_constant_override("separation", 6)
+	b_box.add_child(b_hdr)
+	b_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_star"), 18, Color(1.0, 0.84, 0.32)))
+	_tut_progress_lbl = Label.new()
+	_tut_progress_lbl.text = "新手引导 1/5"
+	_tut_progress_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tut_progress_lbl.add_theme_font_size_override("font_size", 12)
+	_tut_progress_lbl.add_theme_color_override("font_color", Color(0.99, 0.84, 0.38))
+	b_hdr.add_child(_tut_progress_lbl)
+	_tut_skip_btn = Button.new()
+	_tut_skip_btn.name = "BtnTutorialSkip"
+	_tut_skip_btn.text = "跳过引导"
+	_tut_skip_btn.tooltip_text = "跳过新手引导；随时可在暂停菜单点「重看新手引导」再次查看"
+	_apply_button_theme(_tut_skip_btn, "grey", Color(0.10, 0.14, 0.20), false, true)
+	_tut_skip_btn.pressed.connect(_on_tutorial_skip)
+	b_hdr.add_child(_tut_skip_btn)
+
+	_tut_title_lbl = Label.new()
+	_tut_title_lbl.text = "第 1 步 · 建造存储货架"
+	_tut_title_lbl.add_theme_font_size_override("font_size", 16)
+	_tut_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.90, 0.62))
+	b_box.add_child(_tut_title_lbl)
+
+	_tut_body_lbl = Label.new()
+	_tut_body_lbl.text = ""
+	_tut_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tut_body_lbl.custom_minimum_size = Vector2(650, 0)
+	_tut_body_lbl.add_theme_font_size_override("font_size", 13)
+	_tut_body_lbl.add_theme_color_override("font_color", Color(0.80, 0.88, 0.96))
+	b_box.add_child(_tut_body_lbl)
+
+
+func _enter_tutorial_step() -> void:
+	_tut_base_shelves = sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size()
+	_tut_base_agvs = sim.agvs.size()
+	_tut_base_completed = sim.completed_orders
+	_refresh_tutorial_ui()
+
+
+func _refresh_tutorial_ui() -> void:
+	if _tut_banner == null:
+		return
+	if tutorial == null or not tutorial.active:
+		_tut_banner.visible = false
+		_tut_highlight.visible = false
+		return
+	var st := tutorial.current_step()
+	if st.is_empty():
+		_tut_banner.visible = false
+		_tut_highlight.visible = false
+		return
+	_tut_banner.visible = true
+	_tut_progress_lbl.text = "新手引导 %d/%d" % [tutorial.step_number(), tutorial.step_count()]
+	_tut_title_lbl.text = str(st.get("title", ""))
+	_tut_body_lbl.text = str(st.get("body", ""))
+	_tut_target_ctrl = _tut_resolve_target(str(st.get("target", "")))
+	_tut_pulse = 0.0
+
+
+func _tut_resolve_target(key: String) -> Control:
+	if key.begins_with("tool:"):
+		return _tool_buttons.get(key.substr(5), null)
+	if key.begins_with("agv:"):
+		return _agv_buy_buttons.get(key.substr(4), null)
+	match key:
+		"orders":
+			return _order_panel
+		"speed2x":
+			return _btn_speed_2x
+		"stats":
+			return _btn_stats
+	return null
+
+
+func _tick_tutorial(delta: float) -> void:
+	if tutorial == null or not tutorial.active:
+		if _tut_banner != null and _tut_banner.visible:
+			_tut_banner.visible = false
+		if _tut_highlight != null and _tut_highlight.visible:
+			_tut_highlight.visible = false
+		return
+	var st := tutorial.current_step()
+	if st.is_empty():
+		return
+	match str(st.get("id", "")):
+		"build_shelf":
+			if sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size() > _tut_base_shelves:
+				_tut_advance()
+		"buy_agv":
+			if sim.agvs.size() > _tut_base_agvs:
+				_tut_advance()
+		"deliver_first":
+			if sim.completed_orders > _tut_base_completed:
+				_tut_advance()
+		"open_stats":
+			if _stats_visible:
+				_tut_advance()
+
+	if _tut_highlight == null:
+		return
+	if _tut_target_ctrl != null and is_instance_valid(_tut_target_ctrl) and _tut_target_ctrl.is_visible_in_tree():
+		var r := _tut_target_ctrl.get_global_rect()
+		_tut_highlight.position = r.position - Vector2(4.0, 4.0)
+		_tut_highlight.size = r.size + Vector2(8.0, 8.0)
+		_tut_pulse += delta * 4.2
+		_tut_highlight.modulate = Color(1.0, 1.0, 1.0, 0.58 + 0.34 * sin(_tut_pulse))
+		_tut_highlight.visible = true
+	else:
+		_tut_highlight.visible = false
+
+
+func _tut_advance() -> void:
+	var finished := tutorial.advance()
+	sfx.play("upgrade", -10.0)
+	if finished:
+		_tut_banner.visible = false
+		_tut_highlight.visible = false
+		_show_toast("新手引导完成！暂停菜单可随时重看")
+	else:
+		_enter_tutorial_step()
+		var st := tutorial.current_step()
+		_show_toast("引导 %d/%d：%s" % [tutorial.step_number(), tutorial.step_count(), str(st.get("title", ""))])
+
+
+func _on_tutorial_skip() -> void:
+	tutorial.skip()
+	_tut_banner.visible = false
+	_tut_highlight.visible = false
+	_show_toast("已跳过新手引导，可在暂停菜单重看")
+
+
+func _on_replay_tutorial() -> void:
+	if sim.game_over:
+		return
+	if sim.paused:
+		_on_toggle_pause()
+	tutorial.begin_replay()
+	_enter_tutorial_step()
+	_show_toast("重新播放新手引导")
+
+
+func _tut_make_mouse_ignore(node: Node) -> void:
+	for child in node.get_children():
+		if child is Control:
+			(child as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_tut_make_mouse_ignore(child)
+
+
+func _on_order_card_gui_input(event: InputEvent, order_id: int) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		get_viewport().set_input_as_handled()
+		_on_order_card_clicked(order_id)
+
+
+func _on_order_card_clicked(order_id: int) -> void:
+	var found := false
+	for o in sim.orders:
+		var is_target := int(o["id"]) == order_id
+		o["pinned"] = is_target
+		if is_target:
+			found = true
+	if not found:
+		return
+	sfx.play("click", -9.0)
+	_show_toast("已标记优先订单 #%d，调度器将优先处理" % order_id)
+	if tutorial != null and tutorial.active and str(tutorial.current_step().get("id", "")) == "focus_order":
+		_tut_advance()
+	_hud_order_timer = 0.0
 
 
 func _on_toggle_ach_panel() -> void:
@@ -1235,8 +1545,8 @@ func _build_hud() -> void:
 	pause_card.anchor_bottom = 0.5
 	pause_card.offset_left = -190
 	pause_card.offset_right = 190
-	pause_card.offset_top = -140
-	pause_card.offset_bottom = 140
+	pause_card.offset_top = -172
+	pause_card.offset_bottom = 172
 	pause_card.add_theme_stylebox_override(
 		"panel",
 		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.11, 0.16, 0.24, 0.97), 16, 16, 16, 16, 20, 16)
@@ -1273,6 +1583,7 @@ func _build_hud() -> void:
 
 	var btn_resume := Button.new()
 	btn_resume.text = "继续运行 (Space)"
+	btn_resume.tooltip_text = "继续运行模拟（Space）"
 	btn_resume.icon = _ui_tex.get("ico_play")
 	_apply_button_theme(btn_resume, "green")
 	btn_resume.pressed.connect(_on_toggle_pause)
@@ -1280,6 +1591,7 @@ func _build_hud() -> void:
 
 	_pause_speed_btn = Button.new()
 	_pause_speed_btn.text = "倍速：1x"
+	_pause_speed_btn.tooltip_text = "切换 1x / 2x 模拟倍速（F）"
 	_pause_speed_btn.icon = _ui_tex.get("ico_fast")
 	_apply_button_theme(_pause_speed_btn, "blue")
 	_pause_speed_btn.pressed.connect(func() -> void: _on_set_speed(2.0 if sim.sim_speed < 1.5 else 1.0))
@@ -1287,6 +1599,7 @@ func _build_hud() -> void:
 
 	var btn_p_restart := Button.new()
 	btn_p_restart.text = "重置班次"
+	btn_p_restart.tooltip_text = "重置当前仓储班次并重新开始"
 	btn_p_restart.icon = _ui_tex.get("ico_restart")
 	_apply_button_theme(btn_p_restart, "yellow")
 	btn_p_restart.pressed.connect(_on_restart)
@@ -1300,6 +1613,15 @@ func _build_hud() -> void:
 	_apply_button_theme(btn_p_save, "grey", Color(0.10, 0.14, 0.20))
 	btn_p_save.pressed.connect(_on_toggle_save_panel)
 	pause_box.add_child(btn_p_save)
+
+	var btn_p_tutorial := Button.new()
+	btn_p_tutorial.name = "BtnPauseTutorial"
+	btn_p_tutorial.text = "重看新手引导"
+	btn_p_tutorial.icon = _ui_tex.get("ico_star")
+	btn_p_tutorial.tooltip_text = "重新播放 5 步新手引导：建货架 → 买机器人 → 关注订单 → 首单送达 → 查看统计"
+	_apply_button_theme(btn_p_tutorial, "blue", Color(0.97, 0.99, 1.0))
+	btn_p_tutorial.pressed.connect(_on_replay_tutorial)
+	pause_box.add_child(btn_p_tutorial)
 
 	var vol_row := HBoxContainer.new()
 	vol_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1319,6 +1641,7 @@ func _build_hud() -> void:
 	_volume_slider.step = 5.0
 	_volume_slider.value = sfx.volume_pct()
 	_volume_slider.custom_minimum_size = Vector2(190, 22)
+	_volume_slider.tooltip_text = "主音量 0-100%%（立即生效并持久化到本地）"
 	_volume_slider.value_changed.connect(_on_volume_changed)
 	vol_row.add_child(_volume_slider)
 
@@ -1782,12 +2105,12 @@ func _build_hud() -> void:
 	bottom_stack.add_child(bottom_row2)
 
 	var tool_defs: Array[Array] = [
-		["shelf", "[1]货架%dG" % sim.get_building_cost("shelf"), "shelf_icon", "建造存储货架（4 格多品类储位）"],
-		["pick_station", "[2]拣货%dG" % sim.get_building_cost("pick_station"), "pick_icon", "建造拣货打包站（同时打包 3 笔订单）"],
-		["charger", "[3]充电%dG" % sim.get_building_cost("charger"), "charger_icon", "建造 AGV 充电桩（低电自动补能）"],
-		["conveyor", "[4]传送%dG" % sim.get_building_cost("conveyor"), "conveyor_icon", "铺设定向传送带（R 旋转方向；货物连续输送，末端支持 AGV 取货）"],
-		["sorter", "[5]分拣%dG" % sim.get_building_cost("sorter"), "sorter_icon", "建造自动分拣口（智能按目标分流至出库口/拣货站/货架，检视模式下可切换品类侧分）"],
-		["", "[6]检视", "ico_info", "检视地块 / 左键切换货架筛选或分拣模式或旋转传送带 / 右键拆除"],
+		["shelf", "[1]货架%dG" % sim.get_building_cost("shelf"), "shelf_icon", "存储货架 · 价格 %dG\n容量 %d 格多品类储位\n作用：存放待发货商品，AGV 从中取货；左键建造，右键拆除返还 50%%" % [sim.get_building_cost("shelf"), sim.get_building_capacity("shelf")]],
+		["pick_station", "[2]拣货%dG" % sim.get_building_cost("pick_station"), "pick_icon", "拣货打包站 · 价格 %dG\n并发 %d 工位 · 打包 %.1f 秒/单\n作用：订单必经打包环节，完成后由 AGV 送往出库口" % [sim.get_building_cost("pick_station"), sim.get_building_capacity("pick_station"), sim.get_pick_pack_duration()]],
+		["charger", "[3]充电%dG" % sim.get_building_cost("charger"), "charger_icon", "充电桩 · 价格 %dG\n充能速率 %.0f%%/秒 · 单桩 1 台\n作用：AGV 低电自动前往补能，避免耗尽降速" % [sim.get_building_cost("charger"), sim.get_charger_rate()]],
+		["conveyor", "[4]传送%dG" % sim.get_building_cost("conveyor"), "conveyor_icon", "定向传送带 · 价格 %dG\n速度 %.2f 格/秒 · 在途容量 %d 件\n作用：连续输送货物，末端支持 AGV 取货；R 旋转方向" % [sim.get_building_cost("conveyor"), sim.get_conveyor_speed(WarehouseGrid.TileType.CONVEYOR), sim.get_building_capacity("conveyor")]],
+		["sorter", "[5]分拣%dG" % sim.get_building_cost("sorter"), "sorter_icon", "自动分拣口 · 价格 %dG\n速度 %.2f 格/秒 · 在途容量 %d 件\n作用：按目标自动分流至出库口/拣货站/货架；检视模式左键切换品类侧分" % [sim.get_building_cost("sorter"), sim.get_conveyor_speed(WarehouseGrid.TileType.SORTER), sim.get_building_capacity("sorter")]],
+		["", "[6]检视", "ico_info", "检视模式\n作用：悬停查看地块/建筑/机器人属性；左键切换货架筛选、分拣模式或旋转传送带；右键拆除"],
 	]
 	for td in tool_defs:
 		var tkey := str(td[0])
@@ -1828,7 +2151,16 @@ func _build_hud() -> void:
 		btn.name = "BtnBuyAgv_" + tid
 		btn.text = "[%s]%s%dG" % [hk, sname, cost]
 		btn.icon = _ui_tex.get("agv_" + str(tcfg.get("sprite_key", tid)), _ui_tex.get("agv_icon"))
-		btn.tooltip_text = "%s（%dG）\n%s" % [str(tcfg.get("name", sname)), cost, str(tcfg.get("desc", ""))]
+		btn.tooltip_text = "%s · 价格 %dG\n速度 %.1f 格/秒 · 载重 %d 格 · 电池 %.0f%% · 维护 %dG/周期\n%s\n快捷键 %s 购买" % [
+			str(tcfg.get("name", sname)),
+			cost,
+			float(tcfg.get("speed_cells_per_sec", 3.4)) * sim.get_agv_speed_mult(),
+			int(tcfg.get("carry_capacity", 1)),
+			float(tcfg.get("battery_max", 100.0)) * sim.get_agv_battery_mult(),
+			int(tcfg.get("upkeep_cost", 6)),
+			str(tcfg.get("desc", "")),
+			hk,
+		]
 		_apply_button_theme(btn, bcol, fcol, false, true)
 		var cap_tid := tid
 		btn.pressed.connect(func() -> void: _on_buy_agv(cap_tid))
@@ -3017,13 +3349,22 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				var type_lbl := str(order.get("type_label", "普通"))
 				var type_col := sim.get_order_type_color(otype)
 				var urgent := t_left <= urgent_th or ratio < 0.30
+				var pinned := bool(order.get("pinned", false))
 				var sku_id := str(order["sku"])
 				var border_col := Color(0.98, 0.30, 0.34) if urgent else type_col
+				if pinned:
+					border_col = Color(0.99, 0.82, 0.28)
 				var bg_col := Color(0.13, 0.17, 0.25, 0.94).lerp(type_col, 0.09)
+				if pinned:
+					bg_col = bg_col.lerp(Color(0.98, 0.76, 0.24), 0.10)
 				card.add_theme_stylebox_override(
 					"panel",
 					_make_flat_style(bg_col, border_col, 6, 8, 5)
 				)
+				card.mouse_filter = Control.MOUSE_FILTER_STOP
+				card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+				card.tooltip_text = "点击标记为优先订单，调度器会优先处理它"
+				card.gui_input.connect(_on_order_card_gui_input.bind(int(order["id"])))
 				_order_list_box.add_child(card)
 
 				var cbox := VBoxContainer.new()
@@ -3064,6 +3405,13 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				lbl_sku.add_theme_font_size_override("font_size", 12)
 				lbl_sku.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
 				row.add_child(lbl_sku)
+
+				if pinned:
+					var pin_lbl := Label.new()
+					pin_lbl.text = "★优先"
+					pin_lbl.add_theme_font_size_override("font_size", 10)
+					pin_lbl.add_theme_color_override("font_color", Color(0.99, 0.84, 0.32))
+					row.add_child(pin_lbl)
 
 				var lbl_right := Label.new()
 				lbl_right.text = "+%dG %.0f秒" % [int(order["reward"]), t_left]
@@ -3140,6 +3488,7 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 				bar.add_theme_stylebox_override("background", _make_flat_style(Color(0.08, 0.11, 0.16), Color(0.22, 0.28, 0.36), 3, 0, 0))
 				bar.add_theme_stylebox_override("fill", _make_flat_style(fill_col, fill_col.lightened(0.18), 3, 0, 0))
 				cbox.add_child(bar)
+				_tut_make_mouse_ignore(cbox)
 
 	if _pause_overlay != null:
 		_pause_overlay.visible = sim.paused and not sim.game_over
