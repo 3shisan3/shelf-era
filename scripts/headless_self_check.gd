@@ -1006,6 +1006,34 @@ func _initialize() -> void:
 	if FileAccess.file_exists(mgr.settings_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(mgr.settings_path))
 
+	# 21. M4-1: Audio feedback + persistent master volume / mute
+	var sfx_missing: Array[String] = []
+	for sfx_key in SfxPlayer.SFX_FILES.keys():
+		if not ResourceLoader.exists(str(SfxPlayer.SFX_FILES[sfx_key])):
+			sfx_missing.append(sfx_key)
+	_assert(sfx_missing.is_empty(), "M4-1: all %d SFX streams exist (build/demolish/order/deliver/charge/alarm)" % SfxPlayer.SFX_FILES.size())
+	_assert(SfxPlayer.SFX_FILES.has("order_new") and SfxPlayer.SFX_FILES.has("deliver") and SfxPlayer.SFX_FILES.has("charge") and SfxPlayer.SFX_FILES.has("low_battery") and SfxPlayer.SFX_FILES.has("timeout"), "M4-1: distinct order/deliver/charge/alarm sounds mapped")
+
+	var audio_path := "user://selfcheck_audio.json"
+	if FileAccess.file_exists(audio_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_path))
+	var sp := SfxPlayer.new()
+	sp.settings_path = audio_path
+	sp.load_settings()
+	_assert(sp.volume_pct() == 80 and not sp.muted, "M4-1: default master volume 80% and unmuted")
+	sp.set_volume(0.35)
+	sp.set_muted(true)
+	sp.save_settings()
+	var sp2 := SfxPlayer.new()
+	sp2.settings_path = audio_path
+	sp2.load_settings()
+	_assert(sp2.volume_pct() == 35 and sp2.muted, "M4-1: master volume and mute survive reload (%d%%, muted=%s)" % [sp2.volume_pct(), str(sp2.muted)])
+	_assert(sp2.toggle_mute() == false, "M4-1: toggle_mute unmutes and keeps volume (%d%%)" % sp2.volume_pct())
+	sp.free()
+	sp2.free()
+	if FileAccess.file_exists(audio_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_path))
+
 	if _failures.is_empty():
 		print("=== ALL HEADLESS SELF-CHECKS PASSED ===")
 		quit(0)

@@ -13,6 +13,8 @@ var _save_visible: bool = false
 var _save_panel: PanelContainer
 var _save_status_lbl: Label
 var _btn_auto_save: Button
+var _volume_slider: HSlider
+var _volume_lbl: Label
 var _auto_interval: float = 30.0
 var _auto_save_timer: float = 30.0
 var _last_auto_day: int = 1
@@ -137,6 +139,7 @@ func _ready() -> void:
 	sfx = SfxPlayer.new()
 	sfx.name = "SfxPlayer"
 	add_child(sfx)
+	sfx.load_settings()
 
 	ach = AchievementManager.new()
 	ach.setup(sim.get_achievement_config())
@@ -572,6 +575,8 @@ func _publish_probe() -> void:
 		"shelves": sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size(),
 		"conveyors": sim.grid.get_tiles_of_type(WarehouseGrid.TileType.CONVEYOR).size(),
 		"tech": sim.tech_unlocked.size(),
+		"volume": sfx.volume_pct(),
+		"muted": sfx.muted,
 	}
 	JavaScriptBridge.eval("window.__shelfProbe = %s;" % JSON.stringify(payload), true)
 
@@ -971,10 +976,13 @@ func _on_set_speed(mult: float) -> void:
 
 
 func _on_toggle_mute() -> void:
-	sfx.muted = not sfx.muted
-	if not sfx.muted:
+	var now_muted := sfx.toggle_mute()
+	sfx.save_settings()
+	if not now_muted:
 		sfx.play("click", -8.0)
 	_refresh_mute_button()
+	_refresh_volume_label()
+	_show_toast("音效已%s" % ("静音" if now_muted else "开启"))
 
 
 func _on_toggle_orders_collapsed() -> void:
@@ -1227,8 +1235,8 @@ func _build_hud() -> void:
 	pause_card.anchor_bottom = 0.5
 	pause_card.offset_left = -190
 	pause_card.offset_right = 190
-	pause_card.offset_top = -108
-	pause_card.offset_bottom = 108
+	pause_card.offset_top = -140
+	pause_card.offset_bottom = 140
 	pause_card.add_theme_stylebox_override(
 		"panel",
 		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.11, 0.16, 0.24, 0.97), 16, 16, 16, 16, 20, 16)
@@ -1292,6 +1300,34 @@ func _build_hud() -> void:
 	_apply_button_theme(btn_p_save, "grey", Color(0.10, 0.14, 0.20))
 	btn_p_save.pressed.connect(_on_toggle_save_panel)
 	pause_box.add_child(btn_p_save)
+
+	var vol_row := HBoxContainer.new()
+	vol_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vol_row.add_theme_constant_override("separation", 8)
+	pause_box.add_child(vol_row)
+
+	var vol_title := Label.new()
+	vol_title.text = "主音量"
+	vol_title.add_theme_font_size_override("font_size", 13)
+	vol_title.add_theme_color_override("font_color", Color(0.78, 0.86, 0.94))
+	vol_row.add_child(vol_title)
+
+	_volume_slider = HSlider.new()
+	_volume_slider.name = "SliderMasterVolume"
+	_volume_slider.min_value = 0.0
+	_volume_slider.max_value = 100.0
+	_volume_slider.step = 5.0
+	_volume_slider.value = sfx.volume_pct()
+	_volume_slider.custom_minimum_size = Vector2(190, 22)
+	_volume_slider.value_changed.connect(_on_volume_changed)
+	vol_row.add_child(_volume_slider)
+
+	_volume_lbl = Label.new()
+	_volume_lbl.text = "%d%%" % sfx.volume_pct()
+	_volume_lbl.add_theme_font_size_override("font_size", 12)
+	_volume_lbl.add_theme_color_override("font_color", Color(0.56, 0.94, 0.72))
+	_volume_lbl.custom_minimum_size = Vector2(42, 18)
+	vol_row.add_child(_volume_lbl)
 
 	# --- TOP BAR ---
 	var top_panel := PanelContainer.new()
@@ -2292,6 +2328,19 @@ func _refresh_mute_button() -> void:
 	_btn_mute.icon = _ui_tex.get("ico_audio_off") if sfx.muted else _ui_tex.get("ico_audio_on")
 	_apply_button_theme(_btn_mute, "yellow" if sfx.muted else "grey")
 	_btn_mute.custom_minimum_size = Vector2(38, 34)
+
+
+func _on_volume_changed(value: float) -> void:
+	sfx.set_volume(value / 100.0)
+	sfx.save_settings()
+	_refresh_volume_label()
+
+
+func _refresh_volume_label() -> void:
+	if _volume_lbl != null:
+		_volume_lbl.text = "%d%%" % sfx.volume_pct()
+	if _volume_slider != null and not is_equal_approx(float(_volume_slider.value), float(sfx.volume_pct())):
+		_volume_slider.set_value_no_signal(float(sfx.volume_pct()))
 
 
 func _get_order_type_icon(otype: String) -> Texture2D:

@@ -125,6 +125,7 @@
 | `assets/audio/sfx_upgrade.ogg` | `kenney-interface-sounds` / `Audio/confirmation_002.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_event_warn.ogg` | `kenney-interface-sounds` / `Audio/bong_001.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 | `assets/audio/sfx_event_reward.ogg` | `kenney-interface-sounds` / `Audio/maximize_008.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
+| `assets/audio/sfx_order.ogg` | `kenney-interface-sounds` / `Audio/confirmation_004.ogg` | Kenney | https://kenney.nl/assets/interface-sounds | CC0 |
 
 ### 字体（`assets/fonts/`）
 
@@ -135,7 +136,7 @@
 
 ## 发布前检查
 
-- [x] 每项代码与 71 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
+- [x] 每项代码与 72 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
 - [x] 全部第三方素材均为白名单 CC0 1.0 / SIL OFL 1.1 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
 - [x] `LICENSE`（MIT）与 `assets/fonts/OFL.txt`（SIL OFL 1.1）随仓库提交
 - [x] 无外部 CDN 与运行时外链

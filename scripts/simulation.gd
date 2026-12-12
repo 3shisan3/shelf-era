@@ -2892,6 +2892,8 @@ func _spawn_order(forced_type: String = "") -> Dictionary:
 		"pack_progress": 0.0,
 	}
 	orders.append(order)
+	if elapsed_time > 0.5:
+		events.append("order_new")
 	orders_spawned_by_type[otype] = int(orders_spawned_by_type.get(otype, 0)) + 1
 	_next_order_id += 1
 	return order
