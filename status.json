@@ -5,15 +5,15 @@
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
   "phase": "M4",
-  "milestone": "M3 全部完成 7/7；M4-1 音频反馈与混音设置完成（M4 1/6）",
+  "milestone": "M4 4/6：M4-2 新手引导与提示、M4-3 2000 实体压测优化、M4-4 数值平衡回归完成（剩 M4-5 桌面导出 / M4-6 发布复核）",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
   "deploy_status": "ok",
-  "next_step": "实现 M4-2 交互式新手引导与工具提示：5 步建造→买车→交付首单引导，可跳过，悬停属性提示",
+  "next_step": "实现 M4-5 Windows 桌面端导出验证：配置 Windows Desktop preset、生成 artifacts/ 本地产物（不提交仓库）并把构建步骤写入 README；随后做 M4-6 发布文档/许可/全量回归复核",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 9,
+  "shifts": 10,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-12T19:20:00+08:00"
+  "updated_at": "2026-12-13T03:42:22+08:00"
 }
