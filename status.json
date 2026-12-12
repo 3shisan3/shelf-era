@@ -9,11 +9,11 @@
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "pending",
+  "deploy_status": "ok",
   "next_step": "实现 M4-2 交互式新手引导与工具提示：5 步建造→买车→交付首单引导，可跳过，悬停属性提示",
   "blocked": false,
   "blocked_reason": "",
   "shifts": 9,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-12T18:44:00+08:00"
+  "updated_at": "2026-12-12T19:20:00+08:00"
 }
