@@ -4,16 +4,16 @@
   "lane": "C",
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
-  "phase": "M3",
-  "milestone": "M3 已完成 6/7 条（M3-4 六机器人、M3-5 八订单、M3-6 第四张地图已上线）",
+  "phase": "M4",
+  "milestone": "M3 全部完成 7/7；M3-7 完整存档（手动/自动存档、user:// IndexedDB、损坏回退）已实现",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "ok",
-  "next_step": "实现 M3-7 完整存档与读档系统：手动/自动存档（Web user:// IndexedDB），完整恢复网格、库存、机器人、订单、科技与账本",
+  "deploy_status": "pending",
+  "next_step": "实现 M4-1 音频反馈与混音设置：建造/拆除/下单/送达/充电/警报音效 + 主音量滑杆与静音持久化",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 8,
+  "shifts": 9,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-12T03:40:15+08:00"
+  "updated_at": "2026-12-12T18:42:00+08:00"
 }

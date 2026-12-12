@@ -4654,3 +4654,527 @@ func _update_float_texts(delta: float) -> void:
 		item["pos"] = Vector2(item["pos"]) + Vector2(0.0, -24.0 * delta)
 		if float(item["life"]) <= 0.0:
 			float_texts.remove_at(i)
+
+
+# --- M3-7: Full save / load (versioned, JSON-safe) ---
+
+const SAVE_FORMAT_VERSION := 1
+
+const _SAVE_SCALAR_INTS: Array[String] = [
+	"gold", "completed_orders", "packed_orders_total", "restocked_total",
+	"timeouts", "total_earned", "max_dock_queue_seen", "dock_queue_switches",
+	"scheduler_dispatches", "urgent_dispatches", "avoidance_yields",
+	"avoidance_repaths", "avoidance_sidesteps", "charges_completed_total",
+	"battery_depleted_alerts", "conveyor_moved_cells_total",
+	"conveyor_delivered_total", "conveyor_routed_to_pick_total",
+	"conveyor_restocked_total", "sorter_routed_total",
+	"conveyor_agv_pickups_total", "heavy_batch_trips_total",
+	"upgrades_purchased_total", "expansions_unlocked_total",
+	"early_bonuses_earned_total", "events_triggered_total",
+	"events_succeeded_total", "event_bonus_earned_total",
+	"tech_researched_total", "no_timeout_streak", "best_no_timeout_streak",
+	"peak_gold", "peak_agv_count", "built_shelf_total", "built_conveyor_total",
+	"upkeep_cycles_paid", "shelf_picks_total", "max_timeouts",
+	"event_orders_completed", "event_timeouts_occurred", "event_cycle_idx",
+]
+
+const _SAVE_SCALAR_FLOATS: Array[String] = [
+	"elapsed_time", "remaining_time", "time_limit_sec", "sim_speed",
+	"peak_agv_utilization_pct", "conveyor_phase", "upkeep_timer",
+	"agv_busy_time", "agv_total_time", "event_timer", "event_duration",
+	"event_cooldown", "max_cell_traffic", "_order_spawn_timer",
+]
+
+const _AGV_CELL_KEYS: Array[String] = [
+	"grid_pos", "pickup_shelf", "pick_station", "dock_cell",
+	"target_cell", "reserved_cell", "charger_cell",
+]
+
+
+func _enc_cell(cell: Vector2i) -> String:
+	return "%d,%d" % [cell.x, cell.y]
+
+
+func _dec_cell(value: Variant) -> Vector2i:
+	if typeof(value) == TYPE_STRING:
+		var parts := String(value).split(",", false)
+		if parts.size() == 2:
+			return Vector2i(int(parts[0]), int(parts[1]))
+	elif typeof(value) == TYPE_ARRAY:
+		var arr: Array = value
+		if arr.size() >= 2:
+			return Vector2i(int(arr[0]), int(arr[1]))
+	elif typeof(value) == TYPE_DICTIONARY:
+		var d: Dictionary = value
+		return Vector2i(int(d.get("x", 0)), int(d.get("y", 0)))
+	return Vector2i(-1, -1)
+
+
+func _enc_cell_list(cells: Array) -> Array:
+	var out: Array = []
+	for c in cells:
+		out.append(_enc_cell(c))
+	return out
+
+
+func _dec_cell_list(cells: Variant) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if typeof(cells) != TYPE_ARRAY:
+		return out
+	for c in cells:
+		out.append(_dec_cell(c))
+	return out
+
+
+func _enc_cell_store(store: Dictionary) -> Array:
+	var out: Array = []
+	for key in store.keys():
+		var cell: Vector2i = key
+		var rec: Dictionary = (store[key] as Dictionary).duplicate(true)
+		rec["cell"] = _enc_cell(cell)
+		out.append(rec)
+	return out
+
+
+func _cast_like(current: Variant, incoming: Variant) -> Variant:
+	match typeof(current):
+		TYPE_INT:
+			return int(incoming)
+		TYPE_FLOAT:
+			return float(incoming)
+		TYPE_BOOL:
+			return bool(incoming)
+		TYPE_STRING:
+			return str(incoming)
+		TYPE_VECTOR2I:
+			return _dec_cell(incoming)
+		TYPE_VECTOR2:
+			if typeof(incoming) == TYPE_ARRAY and (incoming as Array).size() >= 2:
+				return Vector2(float(incoming[0]), float(incoming[1]))
+			return current
+	return incoming
+
+
+func _merge_record(target: Dictionary, saved: Dictionary, skip: Array[String] = []) -> void:
+	for key in target.keys():
+		if skip.has(key) or not saved.has(key):
+			continue
+		var cur: Variant = target[key]
+		if typeof(cur) == TYPE_ARRAY:
+			if typeof(saved[key]) == TYPE_ARRAY:
+				target[key] = saved[key]
+		elif typeof(cur) == TYPE_DICTIONARY:
+			if typeof(saved[key]) == TYPE_DICTIONARY:
+				target[key] = saved[key]
+		else:
+			target[key] = _cast_like(cur, saved[key])
+
+
+func save_state() -> Dictionary:
+	var shelf_data := {}
+	for cell_var in grid.shelf_stock.keys():
+		var cell: Vector2i = cell_var
+		if grid.get_tile(cell) != WarehouseGrid.TileType.SHELF:
+			continue
+		var stock: Array = grid.shelf_stock.get(cell, [])
+		var reserved_out: Array = grid.shelf_reserved_out.get(cell, [])
+		shelf_data[_enc_cell(cell)] = {
+			"stock": stock.duplicate(),
+			"filter": str(grid.shelf_filter.get(cell, "")),
+			"reserved_in": int(grid.shelf_reserved_in.get(cell, 0)),
+			"reserved_out": reserved_out.duplicate(),
+		}
+
+	var scalars := {}
+	for key in _SAVE_SCALAR_INTS:
+		scalars[key] = int(get(key))
+	for key in _SAVE_SCALAR_FLOATS:
+		scalars[key] = float(get(key))
+	scalars["event_state"] = event_state
+	scalars["current_event_id"] = current_event_id
+	scalars["last_event_summary"] = last_event_summary
+	scalars["mode_name"] = mode_name
+
+	var agv_data: Array = []
+	for agv in agvs:
+		var rec := {}
+		for key in agv.keys():
+			if _AGV_CELL_KEYS.has(str(key)):
+				rec[key] = _enc_cell(agv[key])
+			elif str(key) == "world_pos":
+				var wp: Vector2 = agv[key]
+				rec[key] = [wp.x, wp.y]
+			elif str(key) == "path":
+				rec[key] = _enc_cell_list(agv[key])
+			elif typeof(agv[key]) == TYPE_DICTIONARY:
+				rec[key] = (agv[key] as Dictionary).duplicate(true)
+			elif typeof(agv[key]) == TYPE_ARRAY:
+				rec[key] = (agv[key] as Array).duplicate(true)
+			else:
+				rec[key] = agv[key]
+		agv_data.append(rec)
+
+	var order_data: Array = []
+	for order in orders:
+		var rec := order.duplicate(true)
+		rec["pick_station"] = _enc_cell(order.get("pick_station", Vector2i(-1, -1)))
+		rec["return_cell"] = _enc_cell(order.get("return_cell", Vector2i(-1, -1)))
+		order_data.append(rec)
+
+	var item_data: Array = []
+	for item in conveyor_items:
+		var rec := item.duplicate(true)
+		rec["cell"] = _enc_cell(item["cell"])
+		rec["last_sorter_cell"] = _enc_cell(item.get("last_sorter_cell", Vector2i(-1, -1)))
+		var wp: Vector2 = item.get("world_pos", Vector2.ZERO)
+		rec["world_pos"] = [wp.x, wp.y]
+		item_data.append(rec)
+
+	var tech_keys: Array = tech_unlocked.keys()
+	var expand_ids: Array = []
+	for zone in expansion_zones:
+		if bool(zone.get("unlocked", false)):
+			expand_ids.append(str(zone.get("id", "")))
+
+	return {
+		"save_version": SAVE_FORMAT_VERSION,
+		"map_id": get_current_map_id(),
+		"game_mode": game_mode,
+		"scalars": scalars,
+		"grid": {
+			"width": grid.width,
+			"height": grid.height,
+			"cell_size": grid.cell_size,
+			"tiles": Array(grid.tiles),
+			"dirs": Array(grid.tile_dirs),
+			"shelves": shelf_data,
+			"blocked": _enc_cell_list(grid.blocked_cells.keys()),
+		},
+		"agvs": agv_data,
+		"orders": order_data,
+		"conveyor_items": item_data,
+		"pick_stations": _enc_cell_store(pick_stations),
+		"inbound_docks": _enc_cell_store(inbound_docks),
+		"outbound_docks": _enc_cell_store(outbound_docks),
+		"chargers": _enc_cell_store(chargers),
+		"sorters": _enc_cell_store(sorters),
+		"upgrade_levels": upgrade_levels.duplicate(),
+		"tech_unlocked": tech_keys,
+		"expansion_unlocked": expand_ids,
+		"ledger": ledger.duplicate(),
+		"ledger_entries": ledger_entries.slice(maxi(0, ledger_entries.size() - 60)),
+		"type_stats": {
+			"spawned": orders_spawned_by_type.duplicate(),
+			"completed": orders_completed_by_type.duplicate(),
+			"timeouts": timeouts_by_type.duplicate(),
+		},
+		"event": {
+			"cooldown": event_cooldown,
+			"cfg": current_event_cfg.duplicate(true),
+			"maintenance": _enc_cell_list(maintenance_cells),
+			"bonus_earned": event_bonus_earned_total,
+		},
+		"next_ids": {
+			"agv": _next_agv_id,
+			"order": _next_order_id,
+			"conveyor_item": _next_conveyor_item_id,
+		},
+		"rng_state": str(_rng.state),
+	}
+
+
+func validate_save_state(data: Variant) -> Dictionary:
+	if typeof(data) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "存档状态不是字典"}
+	var d: Dictionary = data
+	var ver := int(d.get("save_version", -1))
+	if ver < 1 or ver > SAVE_FORMAT_VERSION:
+		return {"ok": false, "error": "状态版本不支持 (v%d)" % ver}
+	var g: Variant = d.get("grid")
+	if typeof(g) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "缺少网格数据"}
+	var grid_d: Dictionary = g
+	var w := int(grid_d.get("width", 0))
+	var h := int(grid_d.get("height", 0))
+	if w < 6 or w > 64 or h < 4 or h > 64:
+		return {"ok": false, "error": "网格尺寸非法 (%dx%d)" % [w, h]}
+	var tiles: Variant = grid_d.get("tiles")
+	var dirs: Variant = grid_d.get("dirs")
+	if typeof(tiles) != TYPE_ARRAY or (tiles as Array).size() != w * h:
+		return {"ok": false, "error": "地块数组长度不符"}
+	if typeof(dirs) != TYPE_ARRAY or (dirs as Array).size() != w * h:
+		return {"ok": false, "error": "朝向数组长度不符"}
+	for t in tiles:
+		var tv := int(t)
+		if tv < 0 or tv > WarehouseGrid.TileType.LOCKED:
+			return {"ok": false, "error": "地块类型越界 (%d)" % tv}
+	for dv in dirs:
+		var dvv := int(dv)
+		if dvv < 0 or dvv > 3:
+			return {"ok": false, "error": "地块朝向越界 (%d)" % dvv}
+	var agv_list: Variant = d.get("agvs", [])
+	var order_list: Variant = d.get("orders", [])
+	if typeof(agv_list) != TYPE_ARRAY or (agv_list as Array).size() > 128:
+		return {"ok": false, "error": "机器人列表非法"}
+	if typeof(order_list) != TYPE_ARRAY or (order_list as Array).size() > 128:
+		return {"ok": false, "error": "订单列表非法"}
+	for a in agv_list:
+		if typeof(a) != TYPE_DICTIONARY or not (a as Dictionary).has("grid_pos"):
+			return {"ok": false, "error": "机器人记录缺少坐标"}
+	for o in order_list:
+		if typeof(o) != TYPE_DICTIONARY or int((o as Dictionary).get("id", -1)) < 0:
+			return {"ok": false, "error": "订单记录缺少编号"}
+	var map_id := str(d.get("map_id", ""))
+	if map_id == "":
+		return {"ok": false, "error": "存档缺少地图标识"}
+	return {"ok": true, "error": ""}
+
+
+func load_state(data: Dictionary) -> Dictionary:
+	var check := validate_save_state(data)
+	if not bool(check["ok"]):
+		return check
+
+	var map_id := str(data.get("map_id", ""))
+	var map_path := ""
+	for m in get_available_maps():
+		if str(m.get("id", "")) == map_id:
+			map_path = str(m.get("path", ""))
+			break
+	if map_path != "" and get_current_map_id() != map_id:
+		load_config(CONFIG_PATH, map_path)
+		reset()
+	else:
+		reset()
+
+	var scalars: Dictionary = data.get("scalars", {})
+	for key in _SAVE_SCALAR_INTS:
+		if scalars.has(key):
+			set(key, int(scalars[key]))
+	for key in _SAVE_SCALAR_FLOATS:
+		if scalars.has(key):
+			set(key, float(scalars[key]))
+	event_state = str(scalars.get("event_state", "idle"))
+	current_event_id = str(scalars.get("current_event_id", ""))
+	last_event_summary = str(scalars.get("last_event_summary", ""))
+	mode_name = str(scalars.get("mode_name", mode_name))
+	game_over = false
+	game_over_reason = ""
+	game_over_kind = "fail"
+	paused = false
+
+	var g: Dictionary = data["grid"]
+	for i in range(grid.width * grid.height):
+		var cell := Vector2i(i % grid.width, i / grid.width)
+		grid.set_tile(cell, int(g["tiles"][i]), int(g["dirs"][i]))
+
+	var shelves: Variant = g.get("shelves", {})
+	if typeof(shelves) == TYPE_DICTIONARY:
+		for key in (shelves as Dictionary).keys():
+			var cell := _dec_cell(key)
+			if grid.get_tile(cell) != WarehouseGrid.TileType.SHELF:
+				continue
+			var rec: Dictionary = shelves[key]
+			var stock: Variant = rec.get("stock", [])
+			grid.shelf_stock[cell] = (stock as Array).duplicate() if typeof(stock) == TYPE_ARRAY else []
+			grid.shelf_filter[cell] = str(rec.get("filter", ""))
+			grid.shelf_reserved_in[cell] = int(rec.get("reserved_in", 0))
+			var res_out: Variant = rec.get("reserved_out", [])
+			grid.shelf_reserved_out[cell] = (res_out as Array).duplicate() if typeof(res_out) == TYPE_ARRAY else []
+
+	grid.blocked_cells.clear()
+	var blocked := _dec_cell_list(g.get("blocked", []))
+	grid.set_blocked_cells(blocked)
+
+	# Rebuild building dictionaries from the restored tile map, then merge saved fields.
+	pick_stations.clear()
+	inbound_docks.clear()
+	outbound_docks.clear()
+	chargers.clear()
+	sorters.clear()
+	var dock_idx := 0
+	for y in range(grid.height):
+		for x in range(grid.width):
+			var cell := Vector2i(x, y)
+			match grid.get_tile(cell):
+				WarehouseGrid.TileType.PICK_STATION:
+					_register_pick_station(cell)
+				WarehouseGrid.TileType.INBOUND:
+					_register_inbound_dock(cell, dock_idx)
+					dock_idx += 1
+				WarehouseGrid.TileType.OUTBOUND:
+					_register_outbound_dock(cell)
+				WarehouseGrid.TileType.CHARGER:
+					_register_charger(cell)
+				WarehouseGrid.TileType.SORTER:
+					_register_sorter(cell, grid.get_tile_dir(cell), "auto")
+	_merge_cell_store(pick_stations, data.get("pick_stations", []))
+	_merge_cell_store(inbound_docks, data.get("inbound_docks", []))
+	_merge_cell_store(outbound_docks, data.get("outbound_docks", []))
+	_merge_cell_store(chargers, data.get("chargers", []))
+	_merge_cell_store(sorters, data.get("sorters", []))
+
+	agvs.clear()
+	for entry in data.get("agvs", []):
+		var rec: Dictionary = entry
+		var cell := _dec_cell(rec.get("grid_pos", [1, 1]))
+		if not grid.in_bounds(cell):
+			cell = Vector2i(1, 1)
+		var tpl := _spawn_agv_at(cell, str(rec.get("type", "")))
+		_merge_record(tpl, rec, ["path", "world_pos"])
+		var path: Array[Vector2i] = []
+		var raw_path: Variant = rec.get("path", [])
+		if typeof(raw_path) == TYPE_ARRAY:
+			for pair in (raw_path as Array):
+				if typeof(pair) == TYPE_ARRAY and (pair as Array).size() >= 2:
+					path.append(Vector2i(int(pair[0]), int(pair[1])))
+		tpl["path"] = path
+		var wp: Variant = rec.get("world_pos", [])
+		if typeof(wp) == TYPE_ARRAY and (wp as Array).size() >= 2:
+			tpl["world_pos"] = Vector2(float(wp[0]), float(wp[1]))
+		else:
+			tpl["world_pos"] = grid.cell_to_world(cell)
+
+	orders.clear()
+	for entry in data.get("orders", []):
+		orders.append(_dec_order(entry))
+
+	conveyor_items.clear()
+	for entry in data.get("conveyor_items", []):
+		var item: Dictionary = entry
+		var rec := item.duplicate(true)
+		rec["cell"] = _dec_cell(item.get("cell", []))
+		rec["last_sorter_cell"] = _dec_cell(item.get("last_sorter_cell", []))
+		var wp2: Variant = item.get("world_pos", [])
+		if typeof(wp2) == TYPE_ARRAY and (wp2 as Array).size() >= 2:
+			rec["world_pos"] = Vector2(float(wp2[0]), float(wp2[1]))
+		else:
+			rec["world_pos"] = grid.cell_to_world(rec["cell"])
+		rec["from_dir"] = int(rec.get("from_dir", -1))
+		rec["out_dir"] = int(rec.get("out_dir", 0))
+		rec["progress"] = clampf(float(rec.get("progress", 0.08)), 0.0, 1.0)
+		rec["at_endpoint"] = bool(rec.get("at_endpoint", false))
+		rec["reserved_agv_id"] = int(rec.get("reserved_agv_id", -1))
+		rec["order_id"] = int(rec.get("order_id", -1))
+		conveyor_items.append(rec)
+
+	var upgrade_src: Variant = data.get("upgrade_levels", {})
+	upgrade_levels.clear()
+	for uk in get_upgrade_order():
+		upgrade_levels[uk] = 0
+	if typeof(upgrade_src) == TYPE_DICTIONARY:
+		for uk in (upgrade_src as Dictionary).keys():
+			if upgrade_levels.has(uk):
+				upgrade_levels[uk] = int(upgrade_src[uk])
+
+	tech_unlocked.clear()
+	for tid in data.get("tech_unlocked", []):
+		tech_unlocked[str(tid)] = true
+
+	var unlocked_ids: Dictionary = {}
+	for zid in data.get("expansion_unlocked", []):
+		unlocked_ids[str(zid)] = true
+	for zone in expansion_zones:
+		zone["unlocked"] = unlocked_ids.has(str(zone.get("id", "")))
+
+	var ledger_src: Variant = data.get("ledger", {})
+	if typeof(ledger_src) == TYPE_DICTIONARY:
+		for lk in ledger.keys():
+			ledger[lk] = int((ledger_src as Dictionary).get(lk, 0))
+	ledger_entries.clear()
+	var entries: Variant = data.get("ledger_entries", [])
+	if typeof(entries) == TYPE_ARRAY:
+		for e in (entries as Array):
+			if typeof(e) == TYPE_DICTIONARY:
+				var er: Dictionary = e
+				ledger_entries.append({
+					"category": str(er.get("category", "")),
+					"amount": int(er.get("amount", 0)),
+					"label": str(er.get("label", "")),
+				})
+
+	var stats: Variant = data.get("type_stats", {})
+	if typeof(stats) == TYPE_DICTIONARY:
+		_restore_int_map(orders_spawned_by_type, (stats as Dictionary).get("spawned", {}))
+		_restore_int_map(orders_completed_by_type, (stats as Dictionary).get("completed", {}))
+		_restore_int_map(timeouts_by_type, (stats as Dictionary).get("timeouts", {}))
+
+	var ev: Variant = data.get("event", {})
+	if typeof(ev) == TYPE_DICTIONARY:
+		event_cooldown = float((ev as Dictionary).get("cooldown", event_cooldown))
+		event_bonus_earned_total = int((ev as Dictionary).get("bonus_earned", 0))
+		var cfg_src: Variant = (ev as Dictionary).get("cfg", {})
+		current_event_cfg = (cfg_src as Dictionary).duplicate(true) if typeof(cfg_src) == TYPE_DICTIONARY else {}
+		maintenance_cells = _dec_cell_list((ev as Dictionary).get("maintenance", []))
+
+	var ids: Variant = data.get("next_ids", {})
+	if typeof(ids) == TYPE_DICTIONARY:
+		_next_agv_id = maxi(1, int((ids as Dictionary).get("agv", 1)))
+		_next_order_id = maxi(1, int((ids as Dictionary).get("order", 1)))
+		_next_conveyor_item_id = maxi(1, int((ids as Dictionary).get("conveyor_item", 1)))
+	var rng_state := int(str(data.get("rng_state", "0")))
+	if rng_state != 0:
+		_rng.state = rng_state
+
+	float_texts.clear()
+	events.clear()
+	alerts.clear()
+	_dispatch_tasks()
+	return {"ok": true, "error": "", "map_id": get_current_map_id(), "agvs": agvs.size(), "orders": orders.size()}
+
+
+func _merge_cell_store(store: Dictionary, saved: Variant) -> void:
+	if typeof(saved) != TYPE_ARRAY:
+		return
+	for entry in (saved as Array):
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var rec: Dictionary = entry
+		var cell := _dec_cell(rec.get("cell", []))
+		if not store.has(cell):
+			continue
+		var target: Dictionary = store[cell]
+		_merge_record(target, rec, ["cell"])
+
+
+func _restore_int_map(target: Dictionary, src: Variant) -> void:
+	if typeof(src) != TYPE_DICTIONARY:
+		return
+	for key in (src as Dictionary).keys():
+		target[str(key)] = int(src[key])
+
+
+func _dec_order(entry: Variant) -> Dictionary:
+	var e: Dictionary = entry if typeof(entry) == TYPE_DICTIONARY else {}
+	var qty := maxi(1, int(e.get("qty_required", 1)))
+	var state := str(e.get("state", "pending"))
+	if not ["pending", "assigned", "to_pick", "picking", "to_outbound", "dropping", "packed"].has(state):
+		state = "pending"
+	return {
+		"id": int(e.get("id", -1)),
+		"sku": str(e.get("sku", "elec")),
+		"order_type": str(e.get("order_type", "normal")),
+		"type_name": str(e.get("type_name", "普通件")),
+		"type_label": str(e.get("type_label", "普通")),
+		"type_color": str(e.get("type_color", "#38bdf8")),
+		"type_icon": str(e.get("type_icon", "ico_list")),
+		"reverse": bool(e.get("reverse", false)),
+		"return_cell": _dec_cell(e.get("return_cell", [])),
+		"reward": int(e.get("reward", 10)),
+		"penalty": int(e.get("penalty", 5)),
+		"deadline": maxf(1.0, float(e.get("deadline", 30.0))),
+		"time_left": maxf(0.0, float(e.get("time_left", 30.0))),
+		"qty_required": qty,
+		"qty_pending": clampi(int(e.get("qty_pending", qty)), 0, qty),
+		"qty_delivered": clampi(int(e.get("qty_delivered", 0)), 0, qty),
+		"pack_time_mult": float(e.get("pack_time_mult", 1.0)),
+		"agv_speed_mult": float(e.get("agv_speed_mult", 1.0)),
+		"early_bonus_ratio": float(e.get("early_bonus_ratio", 0.0)),
+		"early_threshold_ratio": float(e.get("early_threshold_ratio", 0.35)),
+		"priority_bonus": float(e.get("priority_bonus", 0.0)),
+		"state": state,
+		"agv_id": int(e.get("agv_id", -1)),
+		"from_shelf": bool(e.get("from_shelf", false)),
+		"pick_station": _dec_cell(e.get("pick_station", [])),
+		"pack_progress": clampf(float(e.get("pack_progress", 0.0)), 0.0, 1.0),
+	}

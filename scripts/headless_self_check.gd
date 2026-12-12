@@ -911,6 +911,101 @@ func _initialize() -> void:
 	sim.reset()
 	_assert(not sim.game_over and sim.gold == 320 and sim.completed_orders == 0 and sim.agvs.size() == 3, "reset() cleanly restores initial state")
 
+	# 20. M3-7: Full save / load (grid, stock, AGVs, orders, tech, ledger) + corrupt fallback
+	sim.reset()
+	sim.gold = 777
+	sim.completed_orders = 42
+	sim.elapsed_time = 125.0
+	sim.ledger["order_income"] = 321
+	var save_test_cell := Vector2i(4, 5)
+	var sc_build := sim.try_build(save_test_cell, "shelf")
+	_assert(bool(sc_build["ok"]), "M3-7: shelf built before save")
+	var sc_cap := sim.get_building_capacity("shelf")
+	sim.grid.add_shelf_item(save_test_cell, "elec", sc_cap)
+	sim.grid.add_shelf_item(save_test_cell, "pack", sc_cap)
+	var sc_agv_res := sim.try_buy_agv("fast")
+	_assert(bool(sc_agv_res["ok"]), "M3-7: fast AGV bought before save")
+	var sc_tech_id := ""
+	var sc_branches := sim.get_tech_branches()
+	for br in sc_branches:
+		var ids := sim.get_branch_tech_ids(str(br.get("id", "")))
+		if ids.size() > 0:
+			sc_tech_id = str(ids[0])
+			break
+	if sc_tech_id == "":
+		sc_tech_id = "test_tech"
+	sim.tech_unlocked[sc_tech_id] = true
+	sim.tech_researched_total += 1
+	_assert(sim.tech_unlocked.size() >= 1, "M3-7: at least one tech unlocked before save")
+	sim.agvs[0]["battery"] = 42.0
+	if sim.orders.size() > 0:
+		sim.orders[0]["time_left"] = 7.5
+	var save_gold := sim.gold
+	var save_completed := sim.completed_orders
+	var save_agvs := sim.agvs.size()
+	var save_orders := sim.orders.size()
+	var save_tech := sim.tech_unlocked.size()
+	var save_shelves := sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size()
+	var save_day := sim.get_day_index()
+
+	var mgr := SaveManager.new()
+	mgr.save_path = "user://selfcheck_save.json"
+	if FileAccess.file_exists(mgr.save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(mgr.save_path))
+	var sc_write := mgr.write_save(sim, "manual")
+	_assert(bool(sc_write["ok"]) and FileAccess.file_exists(mgr.save_path), "M3-7: save written to user:// JSON (%s)" % mgr.save_path)
+	var sc_size := FileAccess.get_file_as_string(mgr.save_path).length()
+	_assert(sc_size > 500, "M3-7: save payload is non-trivial (%d chars)" % sc_size)
+
+	# Mutate the live run, then load and compare a fingerprint
+	sim.gold = 1
+	sim.completed_orders = 0
+	sim.timeouts = 3
+	sim.try_demolish(save_test_cell)
+	sim.agvs[0]["battery"] = 1.0
+	var sc_load := mgr.load_into(sim)
+	_assert(bool(sc_load["ok"]), "M3-7: load_into() restores a valid save (%s)" % str(sc_load.get("error", "")))
+	_assert(sim.gold == save_gold and sim.completed_orders == save_completed, "M3-7: gold/completed_orders restored (%dG, %d orders)" % [sim.gold, sim.completed_orders])
+	_assert(sim.agvs.size() == save_agvs and sim.orders.size() == save_orders, "M3-7: AGV/order counts restored (%d AGV, %d orders)" % [sim.agvs.size(), sim.orders.size()])
+	_assert(sim.tech_unlocked.size() == save_tech and sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size() == save_shelves, "M3-7: tech + grid restored (tech=%d, shelves=%d)" % [sim.tech_unlocked.size(), sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size()])
+	_assert(sim.grid.get_tile(save_test_cell) == WarehouseGrid.TileType.SHELF and sim.grid.shelf_stock.get(save_test_cell, []).size() == 2, "M3-7: shelf stock restored with 2 SKUs")
+	_assert(is_equal_approx(float(sim.agvs[0]["battery"]), 42.0), "M3-7: AGV battery restored (%.0f%%)" % float(sim.agvs[0]["battery"]))
+	if sim.orders.size() > 0:
+		_assert(is_equal_approx(float(sim.orders[0]["time_left"]), 7.5), "M3-7: order countdown restored (%.1fs)" % float(sim.orders[0]["time_left"]))
+	_assert(sim.get_day_index() == save_day and sim.ledger.get("order_income", 0) == 321, "M3-7: day index and ledger restored")
+	_assert(not sim.game_over and sim.gold > 0, "M3-7: loaded run is playable")
+
+	# Idempotent round-trip: loading twice yields the same fingerprint
+	var sc_load2 := mgr.load_into(sim)
+	_assert(bool(sc_load2["ok"]) and sim.gold == save_gold and sim.agvs.size() == save_agvs and sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size() == save_shelves, "M3-7: repeated load is stable (no drift)")
+
+	# Corrupt save: must fail safely and keep the current run intact
+	var f_bad := FileAccess.open(mgr.save_path, FileAccess.WRITE)
+	f_bad.store_string("{ this is not valid json")
+	f_bad.close()
+	var gold_before_bad := sim.gold
+	var bad_load := mgr.load_into(sim)
+	_assert(not bool(bad_load["ok"]) and str(bad_load.get("error", "")) != "", "M3-7: corrupt save is rejected with an error (%s)" % str(bad_load.get("error", "")))
+	_assert(sim.gold == gold_before_bad and sim.agvs.size() == save_agvs, "M3-7: failed load keeps live game state intact")
+	sim.step(0.1)
+	_assert(not sim.game_over or sim.gold < 0, "M3-7: simulation still steps after a rejected corrupt save")
+
+	# Version guard: future save versions are refused
+	mgr.write_save(sim, "manual")
+	var raw_save := FileAccess.get_file_as_string(mgr.save_path)
+	var parsed_save: Variant = JSON.parse_string(raw_save)
+	if typeof(parsed_save) == TYPE_DICTIONARY:
+		parsed_save["save_version"] = 999
+		var f_ver := FileAccess.open(mgr.save_path, FileAccess.WRITE)
+		f_ver.store_string(JSON.stringify(parsed_save))
+		f_ver.close()
+	var ver_load := mgr.load_into(sim)
+	_assert(not bool(ver_load["ok"]), "M3-7: unsupported save version is refused (%s)" % str(ver_load.get("error", "")))
+	if FileAccess.file_exists(mgr.save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(mgr.save_path))
+	if FileAccess.file_exists(mgr.settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(mgr.settings_path))
+
 	if _failures.is_empty():
 		print("=== ALL HEADLESS SELF-CHECKS PASSED ===")
 		quit(0)

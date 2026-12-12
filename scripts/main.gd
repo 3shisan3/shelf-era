@@ -8,6 +8,17 @@ const BOTTOM_BAR_H := 78.0
 
 var sim: WarehouseSimulation
 var sfx: SfxPlayer
+var save_mgr: SaveManager
+var _save_visible: bool = false
+var _save_panel: PanelContainer
+var _save_status_lbl: Label
+var _btn_auto_save: Button
+var _auto_interval: float = 30.0
+var _auto_save_timer: float = 30.0
+var _last_auto_day: int = 1
+var _saves_written: int = 0
+var _loaded_from_save: bool = false
+var _probe_timer: float = 1.0
 var _is_panning: bool = false
 var _selected_tool: String = "shelf"
 var _build_dir: int = 0
@@ -131,6 +142,22 @@ func _ready() -> void:
 	ach.setup(sim.get_achievement_config())
 	ach.load_from_disk()
 
+	save_mgr = SaveManager.new()
+	save_mgr.load_settings()
+	var autosave_q := _query_param("autosave_sec")
+	if autosave_q != "":
+		_auto_interval = clampf(float(autosave_q), 1.0, 300.0)
+	if _query_param("fresh") == "1":
+		save_mgr.clear_save()
+	elif save_mgr.auto_enabled and save_mgr.has_save():
+		var boot_res := save_mgr.load_into(sim)
+		if bool(boot_res.get("ok", false)):
+			_loaded_from_save = true
+	_auto_save_timer = _auto_interval
+	_last_auto_day = sim.get_day_index()
+	if _loaded_from_save:
+		_last_day_seen = sim.get_day_index()
+
 	warehouse_view.sim = sim
 	warehouse_view.selected_tool = _selected_tool
 	warehouse_view.build_dir = _build_dir
@@ -145,6 +172,24 @@ func _ready() -> void:
 	_refresh_speed_buttons()
 	warehouse_view.sync_visuals()
 	_refresh_hud(true)
+
+	if _loaded_from_save:
+		_show_toast("已恢复上次自动存档 · %s" % save_mgr.last_saved_at)
+	_publish_probe()
+
+
+func _query_param(key: String) -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var search := str(JavaScriptBridge.eval("window.location.search", true))
+	if search == "" or search == "null":
+		return ""
+	search = search.trim_prefix("?")
+	for pair in search.split("&", false):
+		var kv := pair.split("=", true, 1)
+		if kv.size() == 2 and kv[0] == key:
+			return str(kv[1]).uri_decode()
+	return ""
 
 
 func _load_tex(path: String) -> Texture2D:
@@ -356,6 +401,12 @@ func _process(delta: float) -> void:
 	_refresh_hud(rebuild_orders)
 	_refresh_hover_tooltip()
 	_tick_achievements(delta)
+	_tick_autosave(delta)
+
+	_probe_timer -= delta
+	if _probe_timer <= 0.0:
+		_probe_timer = 1.0
+		_publish_probe()
 
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
@@ -399,6 +450,130 @@ func _show_next_achievement_popup() -> void:
 	_ach_popup.visible = true
 	_ach_popup_timer = 3.2
 	sfx.play("event_reward", -5.0)
+
+
+func _tick_autosave(delta: float) -> void:
+	if save_mgr == null or not save_mgr.auto_enabled or sim.game_over:
+		return
+	_auto_save_timer -= delta
+	var day_now := sim.get_day_index()
+	var day_changed := day_now != _last_auto_day
+	if _auto_save_timer > 0.0 and not day_changed:
+		return
+	if sim.elapsed_time < 3.0:
+		_auto_save_timer = 1.0
+		return
+	var res := save_mgr.write_save(sim, "auto")
+	_auto_save_timer = _auto_interval
+	_last_auto_day = day_now
+	if bool(res.get("ok", false)):
+		_saves_written += 1
+		_refresh_save_panel()
+
+
+func _on_toggle_save_panel() -> void:
+	_save_visible = not _save_visible
+	if _save_panel != null:
+		_save_panel.visible = _save_visible
+	sfx.play("click", -9.0)
+	_refresh_save_panel()
+	_publish_probe()
+
+
+func _on_manual_save() -> void:
+	if sim.game_over:
+		_show_toast("本局已结束，无法存档")
+		sfx.play("error")
+		return
+	var res := save_mgr.write_save(sim, "manual")
+	if bool(res.get("ok", false)):
+		_saves_written += 1
+		sfx.play("upgrade", -8.0)
+		_show_toast("已存档 · %s" % str(res.get("saved_at", "")))
+	else:
+		sfx.play("error")
+		_show_toast("存档失败：%s" % str(res.get("error", "未知错误")))
+	_refresh_save_panel()
+	_refresh_hud(true)
+	_publish_probe()
+
+
+func _on_manual_load() -> void:
+	var res := save_mgr.load_into(sim)
+	if not bool(res.get("ok", false)):
+		sfx.play("error")
+		_show_toast("读档失败：%s（游戏继续）" % str(res.get("error", "未知错误")))
+		_refresh_save_panel()
+		_publish_probe()
+		return
+	_last_day_seen = sim.get_day_index()
+	_last_auto_day = sim.get_day_index()
+	_auto_save_timer = _auto_interval
+	sfx.play("event_reward", -8.0)
+	_center_camera()
+	_refresh_map_button()
+	_refresh_speed_buttons()
+	_rebuild_upgrade_panel_rows()
+	if _tech_visible:
+		_rebuild_tech_panel_rows()
+	if _ach_visible:
+		_rebuild_ach_panel_rows()
+	warehouse_view.sync_visuals()
+	_refresh_hud(true)
+	_show_toast("已读取存档 · %s" % str(res.get("saved_at", "")))
+	_refresh_save_panel()
+	_publish_probe()
+
+
+func _on_toggle_auto_save() -> void:
+	save_mgr.auto_enabled = not save_mgr.auto_enabled
+	save_mgr.save_settings()
+	_auto_save_timer = _auto_interval
+	sfx.play("click", -9.0)
+	_show_toast("自动存档已%s" % ("开启" if save_mgr.auto_enabled else "关闭"))
+	_refresh_save_panel()
+	_publish_probe()
+
+
+func _refresh_save_panel() -> void:
+	if _save_status_lbl == null:
+		return
+	var line := "尚未存档：手动存档或等待自动存档"
+	if save_mgr.last_saved_at != "":
+		line = "存档 %s · 累计写入 %d 次" % [save_mgr.last_saved_at, maxi(save_mgr.save_seq, _saves_written)]
+	if save_mgr.last_error != "":
+		line += " · %s" % save_mgr.last_error
+	_save_status_lbl.text = line
+	if _btn_auto_save != null:
+		_btn_auto_save.text = "自动存档：%s · 每 %.0f 秒" % ["开" if save_mgr.auto_enabled else "关", _auto_interval]
+		_apply_button_theme(_btn_auto_save, "green" if save_mgr.auto_enabled else "grey", Color(0.97, 0.99, 1.0) if save_mgr.auto_enabled else Color(0.10, 0.14, 0.20), true, true)
+
+
+func _publish_probe() -> void:
+	if not OS.has_feature("web"):
+		return
+	var payload := {
+		"save_exists": save_mgr != null and save_mgr.has_save(),
+		"save_version": SaveManager.SAVE_VERSION,
+		"saves_written": _saves_written,
+		"loaded_from_save": _loaded_from_save,
+		"last_saved_at": "" if save_mgr == null else save_mgr.last_saved_at,
+		"last_error": "" if save_mgr == null else save_mgr.last_error,
+		"auto_save": save_mgr != null and save_mgr.auto_enabled,
+		"save_panel_visible": _save_visible,
+		"gold": sim.gold,
+		"completed_orders": sim.completed_orders,
+		"elapsed": sim.elapsed_time,
+		"day": sim.get_day_index(),
+		"mode": sim.game_mode,
+		"map_id": sim.get_current_map_id(),
+		"agvs": sim.agvs.size(),
+		"orders": sim.orders.size(),
+		"shelves": sim.grid.get_tiles_of_type(WarehouseGrid.TileType.SHELF).size(),
+		"conveyors": sim.grid.get_tiles_of_type(WarehouseGrid.TileType.CONVEYOR).size(),
+		"tech": sim.tech_unlocked.size(),
+	}
+	JavaScriptBridge.eval("window.__shelfProbe = %s;" % JSON.stringify(payload), true)
 
 
 func _on_toggle_ach_panel() -> void:
@@ -466,6 +641,7 @@ func _on_select_mode(mode_id: String) -> void:
 		_mode_overlay.visible = false
 	sim.paused = false
 	_last_day_seen = 1
+	_reset_save_after_run_change()
 	sfx.play("event_warn", -8.0)
 	_center_camera()
 	_refresh_map_button()
@@ -686,6 +862,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_6, KEY_ESCAPE:
 				if _mode_visible:
 					_close_mode_panel()
+				elif _save_visible:
+					_on_toggle_save_panel()
 				else:
 					_select_tool("")
 			KEY_B:
@@ -722,6 +900,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_cycle_map()
 			KEY_M:
 				_on_toggle_mute()
+			KEY_S:
+				_on_toggle_save_panel()
 			KEY_Q, KEY_E:
 				_on_rotate_dir()
 			KEY_R:
@@ -950,6 +1130,7 @@ func _on_cycle_map() -> void:
 		_refresh_speed_buttons()
 		_rebuild_upgrade_panel_rows()
 		warehouse_view.sync_visuals()
+		_reset_save_after_run_change()
 		_refresh_hud(true)
 		_show_toast("已切换地图：%s（%d×%d · %d进%d出）" % [
 			str(res["name"]),
@@ -974,6 +1155,7 @@ func _refresh_map_button() -> void:
 func _on_restart() -> void:
 	sim.reset()
 	_last_day_seen = 1
+	_reset_save_after_run_change()
 	sfx.play("toggle")
 	_center_camera()
 	_refresh_speed_buttons()
@@ -984,6 +1166,16 @@ func _on_restart() -> void:
 		_rebuild_ach_panel_rows()
 	_refresh_hud(true)
 	_show_toast("仓储班次已重置")
+
+
+func _reset_save_after_run_change() -> void:
+	if save_mgr == null:
+		return
+	save_mgr.clear_save()
+	_auto_save_timer = _auto_interval
+	_last_auto_day = sim.get_day_index()
+	_refresh_save_panel()
+	_publish_probe()
 
 
 func _show_toast(msg: String) -> void:
@@ -1091,6 +1283,15 @@ func _build_hud() -> void:
 	_apply_button_theme(btn_p_restart, "yellow")
 	btn_p_restart.pressed.connect(_on_restart)
 	pause_box.add_child(btn_p_restart)
+
+	var btn_p_save := Button.new()
+	btn_p_save.name = "BtnPauseSave"
+	btn_p_save.text = "存档 / 读档 (S)"
+	btn_p_save.icon = _ui_tex.get("ico_check")
+	btn_p_save.tooltip_text = "手动存档 / 读档，查看自动存档状态（S）"
+	_apply_button_theme(btn_p_save, "grey", Color(0.10, 0.14, 0.20))
+	btn_p_save.pressed.connect(_on_toggle_save_panel)
+	pause_box.add_child(btn_p_save)
 
 	# --- TOP BAR ---
 	var top_panel := PanelContainer.new()
@@ -1808,8 +2009,8 @@ func _build_hud() -> void:
 	go_panel.anchor_bottom = 0.5
 	go_panel.offset_left = -240
 	go_panel.offset_right = 240
-	go_panel.offset_top = -126
-	go_panel.offset_bottom = 126
+	go_panel.offset_top = -152
+	go_panel.offset_bottom = 152
 	go_panel.add_theme_stylebox_override(
 		"panel",
 		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.14, 0.11, 0.16, 0.98), 16, 16, 16, 16, 22, 18)
@@ -1861,6 +2062,14 @@ func _build_hud() -> void:
 	_apply_button_theme(go_mode_btn, "blue", Color(0.97, 0.99, 1.0))
 	go_mode_btn.pressed.connect(_on_toggle_mode_panel)
 	go_box.add_child(go_mode_btn)
+
+	var go_load_btn := Button.new()
+	go_load_btn.name = "BtnGameOverLoad"
+	go_load_btn.text = "读取存档 (S)"
+	go_load_btn.icon = _ui_tex.get("ico_check")
+	_apply_button_theme(go_load_btn, "grey", Color(0.10, 0.14, 0.20))
+	go_load_btn.pressed.connect(_on_manual_load)
+	go_box.add_child(go_load_btn)
 
 	# --- ACHIEVEMENT UNLOCK POPUP (M3-2, auto-hide, drawn above all HUD) ---
 	_ach_popup = PanelContainer.new()
@@ -1964,6 +2173,92 @@ func _build_hud() -> void:
 	_mode_list_box.add_theme_constant_override("separation", 8)
 	mode_outer.add_child(_mode_list_box)
 	_rebuild_mode_rows()
+
+	# --- SAVE / LOAD PANEL (M3-7, toggle with S) ---
+	_save_panel = PanelContainer.new()
+	_save_panel.name = "SavePanel"
+	_save_panel.anchor_left = 1.0
+	_save_panel.anchor_right = 1.0
+	_save_panel.anchor_top = 1.0
+	_save_panel.anchor_bottom = 1.0
+	_save_panel.offset_left = -340
+	_save_panel.offset_right = -10
+	_save_panel.offset_top = -(BOTTOM_BAR_H + 194)
+	_save_panel.offset_bottom = -(BOTTOM_BAR_H + 6)
+	_save_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_save_panel.visible = false
+	_save_panel.add_theme_stylebox_override(
+		"panel",
+		_make_tex_style(_ui_tex.get("panel_flat"), Color(0.09, 0.13, 0.20, 0.96), 14, 14, 14, 14, 12, 10)
+	)
+	_hud_root.add_child(_save_panel)
+
+	var save_outer := VBoxContainer.new()
+	save_outer.add_theme_constant_override("separation", 6)
+	_save_panel.add_child(save_outer)
+
+	var save_hdr := HBoxContainer.new()
+	save_hdr.add_theme_constant_override("separation", 6)
+	save_outer.add_child(save_hdr)
+	save_hdr.add_child(_make_icon_rect(_ui_tex.get("ico_check"), 18, Color(0.52, 0.94, 0.68)))
+
+	var save_title := Label.new()
+	save_title.text = "存档与读档 (S)"
+	save_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_title.add_theme_font_size_override("font_size", 14)
+	save_title.add_theme_color_override("font_color", Color(0.78, 0.94, 0.88))
+	save_hdr.add_child(save_title)
+
+	var btn_close_save := Button.new()
+	btn_close_save.text = "×"
+	_apply_button_theme(btn_close_save, "grey")
+	btn_close_save.custom_minimum_size = Vector2(28, 24)
+	btn_close_save.pressed.connect(_on_toggle_save_panel)
+	save_hdr.add_child(btn_close_save)
+
+	_save_status_lbl = Label.new()
+	_save_status_lbl.text = "尚未存档"
+	_save_status_lbl.add_theme_font_size_override("font_size", 11)
+	_save_status_lbl.add_theme_color_override("font_color", Color(0.72, 0.84, 0.92))
+	_save_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	save_outer.add_child(_save_status_lbl)
+
+	var save_btn_row := HBoxContainer.new()
+	save_btn_row.add_theme_constant_override("separation", 6)
+	save_outer.add_child(save_btn_row)
+
+	var btn_manual_save := Button.new()
+	btn_manual_save.name = "BtnManualSave"
+	btn_manual_save.text = "手动存档"
+	btn_manual_save.icon = _ui_tex.get("ico_check")
+	btn_manual_save.tooltip_text = "把当前网格、库存、机器人、订单、科技与账本写入 user:// 存档"
+	_apply_button_theme(btn_manual_save, "green", Color(0.97, 0.99, 1.0))
+	btn_manual_save.pressed.connect(_on_manual_save)
+	save_btn_row.add_child(btn_manual_save)
+
+	var btn_manual_load := Button.new()
+	btn_manual_load.name = "BtnManualLoad"
+	btn_manual_load.text = "读取存档"
+	btn_manual_load.icon = _ui_tex.get("ico_restart")
+	btn_manual_load.tooltip_text = "读取 user:// 存档并完整恢复对局（损坏存档会安全忽略）"
+	_apply_button_theme(btn_manual_load, "blue", Color(0.97, 0.99, 1.0))
+	btn_manual_load.pressed.connect(_on_manual_load)
+	save_btn_row.add_child(btn_manual_load)
+
+	_btn_auto_save = Button.new()
+	_btn_auto_save.name = "BtnAutoSave"
+	_btn_auto_save.text = "自动存档：开"
+	_apply_button_theme(_btn_auto_save, "green", Color(0.97, 0.99, 1.0), true, true)
+	_btn_auto_save.pressed.connect(_on_toggle_auto_save)
+	save_outer.add_child(_btn_auto_save)
+
+	var save_hint := Label.new()
+	save_hint.text = "Web 端写入 IndexedDB，刷新页面自动读回。"
+	save_hint.add_theme_font_size_override("font_size", 10)
+	save_hint.add_theme_color_override("font_color", Color(0.62, 0.74, 0.86))
+	save_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
+	save_outer.add_child(save_hint)
+	_refresh_save_panel()
 
 
 func _refresh_tool_buttons() -> void:
@@ -2564,10 +2859,12 @@ func _refresh_hud(rebuild_orders: bool = false) -> void:
 		var inv := sim.get_total_inventory_summary()
 		_lbl_stock.text = "库存 %d/%d" % [int(inv["stock"]), int(inv["capacity"])]
 	var speed_tag := "2x" if sim.sim_speed >= 1.5 else "1x"
+	var status_text := ""
 	if sim.time_limit_sec > 0.0 and not sim.game_over:
-		_lbl_status.text = "剩%ds · %s" % [int(ceil(sim.remaining_time)), "暂停" if sim.paused else speed_tag]
+		status_text = "剩%ds · %s" % [int(ceil(sim.remaining_time)), "暂停" if sim.paused else speed_tag]
 	else:
-		_lbl_status.text = "已暂停" if sim.paused else ("已结束" if sim.game_over else "运行 %s" % speed_tag)
+		status_text = "已暂停" if sim.paused else ("已结束" if sim.game_over else "运行 %s" % speed_tag)
+	_lbl_status.text = status_text
 	_refresh_mode_button()
 	var day_now := sim.get_day_index()
 	if day_now != _last_day_seen:
