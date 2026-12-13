@@ -9,13 +9,13 @@
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "pending",
+  "deploy_status": "ok",
   "next_step": "发布后维护：2027-01-12 前做一轮维护复核（线上 200、pck 字节数、Windows 导出复现），无外部反馈不改内容",
   "blocked": false,
   "blocked_reason": "",
   "shifts": 11,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-13T18:23:00+08:00",
+  "updated_at": "2026-12-13T18:29:00+08:00",
   "maintenance": {
     "last_check": "2026-12-13",
     "next_review": "2027-01-12"
