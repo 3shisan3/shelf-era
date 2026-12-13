@@ -14,3 +14,5 @@
 Thumbs.db
 
 # 注意：docs/ 是 Web 导出产物，必须提交；*.import 也必须提交，两者都不要忽略。
+.env
+.secrets/
