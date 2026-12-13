@@ -31,6 +31,7 @@
 | `T` | 运营统计与收支账本 |
 | `H` | 通道热力视图 |
 | `G` | 切换仓库地图 |
+| `S` | 存档 / 读档面板（手动存档、读档、自动存档开关） |
 | `Space` | 暂停 / 恢复模拟（带暂停遮罩） |
 | `F` / `Tab` | 切换 `1x / 2x` 模拟倍速 |
 | `O` | 折叠 / 展开右侧订单面板 |
@@ -62,31 +63,79 @@
 - `data/difficulty.json`：营业日长度、递增曲线与 3 种游戏模式（标准/无尽/限时冲榜）参数
 - `data/maps/*.json`：4 张仓库地图的尺寸、码头、初始设施、立柱障碍与扩建区布局
 
+## 目录结构
+
+```text
+shelf-era/
+├─ project.godot            # Godot 项目配置（gl_compatibility / 输入映射 / 主场景）
+├─ export_presets.cfg       # Web 与 Windows Desktop 导出预设
+├─ scenes/main.tscn         # 唯一主场景（节点树 + 脚本挂载）
+├─ scripts/                 # GDScript：main.gd 交互/HUD，simulation.gd 模拟内核，
+│                           # warehouse_grid.gd 网格与 A*，warehouse_view.gd 渲染，
+│                           # save_manager.gd 存档，tutorial_manager.gd 引导，
+│                           # achievement_manager.gd 成就，config_loader.gd 配置加载，
+│                           # headless_self_check.gd / balance_regression.gd 自检与回归
+├─ data/                    # JSON 数据表：config/buildings/agvs/orders/upgrades/
+│                           # events/tech/achievements/difficulty + maps/*.json（4 张地图）
+├─ assets/                  # vendor 进仓库的第三方素材（Kenney CC0 + Noto Sans SC 子集 OFL）
+│  ├─ sprites/  ui/  audio/  fonts/
+├─ tools/                   # 本地验收脚本：smoke_interactive.py / tutorial_check.py /
+│                           # perf_check.py / subset_font.py（不导出进游戏）
+├─ docs/                    # Web 导出产物（GitHub Pages 源，提交仓库）
+└─ artifacts/               # Windows 桌面导出产物（本地生成，不提交仓库）
+```
+
 ## 构建与导出（Godot 4.7.2）
 
-```powershell
-# 1. 导入资产
-& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --import
+### 通用准备
 
-# 2. 本地 headless 启动自检（退出码 0、无脚本错误）
+```powershell
+# 导入资产（首次或新增资源后）
+& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --import
+```
+
+### Web 构建（线上产物）
+
+```powershell
+# 1. 本地 headless 启动自检（退出码 0、无脚本错误）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --quit-after 300
 
-# 3. 仓库逻辑、6 机器人/8 订单/地图可达性/升级/事件/科技树/成就/难度模式 Headless 自检
+# 2. 仓库逻辑、6 机器人/8 订单/地图可达性/升级/事件/科技树/成就/难度模式 Headless 自检
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/headless_self_check.gd
 
-# 4. Web 导出（nothreads / gl_compatibility，输出到 docs/）
+# 3. Web 导出（nothreads / gl_compatibility，输出到 docs/）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Web"
+```
 
-# 5. 新手引导 5 步 Playwright 走查（0 报错 + 完成状态）
+- 导出模板：`%APPDATA%\Godot\export_templates\4.7.2.stable\`（需 `web_nothreads_release.zip` 等 8 个 web 包）。
+- `docs/` 需保留空文件 `.gdignore`，避免二次 `--import` 回扫导出产物。
+
+### Windows 桌面构建（本地产物，不提交仓库）
+
+```powershell
+# 前置：导出模板目录需有 windows_release_x86_64.exe 与 windows_debug_x86_64.exe
+#（从官方 Godot_v4.7.2-stable_export_templates.tpz 解包取得，version.txt 保持不动）
+
+# 导出 64-bit release（嵌入 pck；输出到 artifacts/，已被 .gitignore 忽略）
+& "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --export-release "Windows Desktop" "E:\Dev\Games\shelf-era\artifacts\shelf-era.exe"
+
+# 冒烟：启动后观察主菜单 ≤10 秒出现，短时运行不崩
+& "E:\Dev\Games\shelf-era\artifacts\shelf-era.exe" --quit-after 300
+```
+
+### 本地验收脚本
+
+```powershell
+# 4. 新手引导 5 步 Playwright 走查（0 报错 + 完成状态）
 python "E:\Dev\Games\shelf-era\tools\tutorial_check.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-guide.png"
 
-# 6. 2000 实体压测（60 秒采样，硬件 WebGL2）
+# 5. 2000 实体压测（60 秒采样，硬件 WebGL2）
 python "E:\Dev\Games\shelf-era\tools\perf_check.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-perf.png" --out "E:\Dev\Games\ops\evidence\shelf-era-perf.txt" --duration 60 --gpu
 
-# 7. 数值平衡自动回归（4 策略 × 600 模拟秒）
+# 6. 数值平衡自动回归（4 策略 × 600 模拟秒）
 & "D:\Dev\Godot\godot.cmd" --headless --path "E:\Dev\Games\shelf-era" --script res://scripts/balance_regression.gd -- "E:\Dev\Games\ops\evidence\shelf-era-balance.json"
 
-# 8. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/成就/模式/事件 + 0 报错校验）
+# 7. 本地 HTTP + Playwright 交互冒烟与截图（建造/买车/升级/科技/成就/模式/事件 + 0 报错校验）
 python "E:\Dev\Games\shelf-era\tools\smoke_interactive.py" --docs "E:\Dev\Games\shelf-era\docs" --screenshot "E:\Dev\Games\ops\evidence\shelf-era-20261208-1820.png" --ach-screenshot "E:\Dev\Games\ops\evidence\shelf-era-ach.png" --mode-screenshot "E:\Dev\Games\ops\evidence\shelf-era-mode.png"
 ```
 

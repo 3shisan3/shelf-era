@@ -4,16 +4,20 @@
   "lane": "C",
   "tech": "Godot 4.7.2 + GDScript（2D / gl_compatibility / Web nothreads 导出）",
   "size": "XL",
-  "phase": "M4",
-  "milestone": "M4 4/6：M4-2 新手引导与提示、M4-3 2000 实体压测优化、M4-4 数值平衡回归完成（剩 M4-5 桌面导出 / M4-6 发布复核）",
+  "phase": "done",
+  "milestone": "M4 6/6：M4-5 Windows 桌面端导出（artifacts/shelf-era.exe 110,004,536B，冒烟 3.23s 退出码 0）、M4-6 发布文档/许可/合规扫描/全量回归复核完成",
   "repo": "3shisan3/shelf-era",
   "url": "https://3shisan3.github.io/shelf-era/",
   "artifact": "docs/index.html",
-  "deploy_status": "ok",
-  "next_step": "实现 M4-5 Windows 桌面端导出验证：配置 Windows Desktop preset、生成 artifacts/ 本地产物（不提交仓库）并把构建步骤写入 README；随后做 M4-6 发布文档/许可/全量回归复核",
+  "deploy_status": "pending",
+  "next_step": "发布后维护：2027-01-12 前做一轮维护复核（线上 200、pck 字节数、Windows 导出复现），无外部反馈不改内容",
   "blocked": false,
   "blocked_reason": "",
-  "shifts": 10,
+  "shifts": 11,
   "started_at": "2026-12-08T08:42:06+08:00",
-  "updated_at": "2026-12-13T04:01:32+08:00"
+  "updated_at": "2026-12-13T18:23:00+08:00",
+  "maintenance": {
+    "last_check": "2026-12-13",
+    "next_review": "2027-01-12"
+  }
 }

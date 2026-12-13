@@ -131,12 +131,12 @@
 
 | 文件 | 来源 Pack 与说明 | 作者 | 来源 URL | 许可证 |
 |---|---|---|---|---|
-| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 662 个项目字形） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
+| `assets/fonts/NotoSansSC-Subset.otf` | `noto-sans-sc-medium` / `NotoSansSC-Medium.otf`（经 `tools/subset_font.py` 子集化保留 794 个项目字符） | Google / Adobe (Noto CJK Project) | https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf | OFL |
 | `assets/fonts/OFL.txt` | SIL Open Font License 1.1 全文声明 | SIL International / Google Fonts | https://github.com/google/fonts/raw/main/ofl/notosanssc/OFL.txt | OFL |
 
 ## 发布前检查
 
-- [x] 每项代码与 72 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
+- [x] 每项代码与 92 个第三方素材/字体文件均可追溯作者、来源 URL 与许可证
 - [x] 全部第三方素材均为白名单 CC0 1.0 / SIL OFL 1.1 许可，无 GPL / CC-BY-SA / NC / ND / 来源不明资源
 - [x] `LICENSE`（MIT）与 `assets/fonts/OFL.txt`（SIL OFL 1.1）随仓库提交
 - [x] 无外部 CDN 与运行时外链
